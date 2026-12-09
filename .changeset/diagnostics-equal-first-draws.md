@@ -2,4 +2,4 @@
 "@mcmcjs/diagnostics": patch
 ---
 
-`computeRhat`, `computeEssBulk` and `computeEssTail` returned NaN for a well-mixed discrete variable whenever every split chain started on the same value.
+`rhat`, `essBulk` and `essTail` returned NaN, and `diagnoseChains` reported `varies: false`, for a well-mixed discrete variable whenever every split chain started on the same value.
