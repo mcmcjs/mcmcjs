@@ -1,5 +1,17 @@
 # mcmcjs
 
+## 0.36.18
+
+### Patch Changes
+
+- 7020536: `mcmc diagnose` showed `n/a` for the R-hat and ESS of a well-mixed discrete variable whenever every split chain started on the same value.
+- Updated dependencies [7020536]
+- Updated dependencies [1198920]
+- Updated dependencies [1198920]
+  - @mcmcjs/diagnostics@0.9.1
+  - @mcmcjs/julia@0.23.10
+  - @mcmcjs/plots@0.8.10
+
 ## 0.36.17
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # mcmcjs-report
 
+## 0.0.17
+
+### Patch Changes
+
+- @mcmcjs/plots@0.8.10
+
 ## 0.0.16
 
 ### Patch Changes

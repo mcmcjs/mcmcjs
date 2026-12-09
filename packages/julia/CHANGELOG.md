@@ -1,5 +1,12 @@
 # @mcmcjs/julia
 
+## 0.23.10
+
+### Patch Changes
+
+- 1198920: Resolve the shipped Julia environment against JuliaBUGS 0.18.3, which keeps only complete initial values, no longer reads values from a previous evaluation in generated loops, sums multinomial latents out under auto-marginalization, and gives `dlogis`, `ddexp` and `dpar` their BUGS parameterizations.
+- 1198920: Resolve the shipped Julia environment against Mooncake 0.5.74, whose gradients of `inv`, `det`, `logabsdet` and `\` on a dense matrix no longer drop the entries outside a triangle when the matrix is triangular, and whose gradient of `x^p` for two floats no longer goes through a complex logarithm.
+
 ## 0.23.9
 
 ### Patch Changes
