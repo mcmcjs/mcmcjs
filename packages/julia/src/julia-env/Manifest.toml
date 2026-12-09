@@ -902,9 +902,9 @@ version = "1.6.1"
 
 [[deps.JuliaBUGS]]
 deps = ["ADTypes", "AbstractMCMC", "AbstractPPL", "Accessors", "AdvancedMH", "BangBang", "Bijectors", "Distributions", "Documenter", "Graphs", "JSON", "JuliaSyntax", "LinearAlgebra", "LogDensityProblems", "LogExpFunctions", "MacroTools", "MetaGraphsNext", "OrderedCollections", "PDMats", "Random", "Serialization", "SpecialFunctions", "StaticArrays", "Statistics"]
-git-tree-sha1 = "d84356ae09659a803a36d1c43d2540154a632240"
+git-tree-sha1 = "4c839c249b7465ab28089ba80f12db6e6d2329b3"
 uuid = "ba9fb4c0-828e-4473-b6a1-cd2560fee5bf"
-version = "0.18.1"
+version = "0.18.3"
 
     [deps.JuliaBUGS.extensions]
     JuliaBUGSAdvancedHMCExt = "AdvancedHMC"
@@ -1139,9 +1139,9 @@ version = "1.11.0"
 
 [[deps.Mooncake]]
 deps = ["ADTypes", "ChainRulesCore", "DispatchDoctor", "ExprTools", "LinearAlgebra", "MistyClosures", "PrecompileTools", "Random", "Test"]
-git-tree-sha1 = "db1f562dd9f87e7aaed2dfdfa821b0d5a107ee10"
+git-tree-sha1 = "e1ee980fd49c117d1abef7c03ba5532b92100e4e"
 uuid = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
-version = "0.5.70"
+version = "0.5.74"
 
     [deps.Mooncake.extensions]
     MooncakeAllocCheckExt = "AllocCheck"
