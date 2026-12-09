@@ -1,5 +1,12 @@
 # @mcmcjs/plots
 
+## 0.8.10
+
+### Patch Changes
+
+- Updated dependencies [7020536]
+  - @mcmcjs/diagnostics@0.9.1
+
 ## 0.8.9
 
 ### Patch Changes

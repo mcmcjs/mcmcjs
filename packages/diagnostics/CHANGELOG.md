@@ -1,5 +1,11 @@
 # @mcmcjs/diagnostics
 
+## 0.9.1
+
+### Patch Changes
+
+- 7020536: `rhat`, `essBulk` and `essTail` returned NaN, and `diagnoseChains` reported `varies: false`, for a well-mixed discrete variable whenever every split chain started on the same value.
+
 ## 0.9.0
 
 ### Minor Changes
