@@ -902,9 +902,9 @@ version = "1.6.1"
 
 [[deps.JuliaBUGS]]
 deps = ["ADTypes", "AbstractMCMC", "AbstractPPL", "Accessors", "AdvancedMH", "BangBang", "Bijectors", "Distributions", "Documenter", "Graphs", "JSON", "JuliaSyntax", "LinearAlgebra", "LogDensityProblems", "LogExpFunctions", "MacroTools", "MetaGraphsNext", "OrderedCollections", "PDMats", "Random", "Serialization", "SpecialFunctions", "StaticArrays", "Statistics"]
-git-tree-sha1 = "4c839c249b7465ab28089ba80f12db6e6d2329b3"
+git-tree-sha1 = "4dbddf5ba2655feea22eb8f76d77a542ae9eb9a6"
 uuid = "ba9fb4c0-828e-4473-b6a1-cd2560fee5bf"
-version = "0.18.3"
+version = "0.18.4"
 
     [deps.JuliaBUGS.extensions]
     JuliaBUGSAdvancedHMCExt = "AdvancedHMC"
