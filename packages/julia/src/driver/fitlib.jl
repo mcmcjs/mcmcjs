@@ -223,9 +223,16 @@ end
 struct ModelData
     nt::NamedTuple
 end
-Base.getproperty(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
-Base.getindex(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
-Base.getindex(d::ModelData, k::AbstractString) = getproperty(getfield(d, :nt), Symbol(k))
+# Turing writes the value it samples for a missing entry into the array itself. A
+# model that reads its data in the body must get its own copy, or the first value
+# written stays in the data and counts as observed from then on.
+own_missing(v) = v
+own_missing(v::AbstractArray) = Missing <: eltype(v) ? copy(v) : v
+own_missing(v::AbstractArray{<:AbstractArray}) = map(own_missing, v)
+own_missing(v::AbstractArray{Any}) = deepcopy(v)
+Base.getproperty(d::ModelData, k::Symbol) = own_missing(getproperty(getfield(d, :nt), k))
+Base.getindex(d::ModelData, k::Symbol) = getproperty(d, k)
+Base.getindex(d::ModelData, k::AbstractString) = getproperty(d, Symbol(k))
 Base.haskey(d::ModelData, k::Symbol) = haskey(getfield(d, :nt), k)
 Base.haskey(d::ModelData, k::AbstractString) = haskey(getfield(d, :nt), Symbol(k))
 Base.keys(d::ModelData) = keys(getfield(d, :nt))
