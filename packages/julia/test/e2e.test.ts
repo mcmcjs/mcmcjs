@@ -677,6 +677,99 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
   }, 300_000);
 });
 
+d("julia e2e: data that the model would not observe is refused", () => {
+  const body = (lines: string) => `using Turing, LinearAlgebra
+@model function build_model(data)
+    mu ~ Normal(0, 1)
+${lines}
+end
+`;
+  const values = [9.1, 10.4, 10.9, 9.6, 10.2];
+
+  async function fitTable(name: string, model: string, data: Record<string, number | number[]>) {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, `${name}.jl`);
+    writeFileSync(path, model);
+    const outPath = join(dir, `${name}.samples.json`);
+    const result = await runFit(
+      {
+        ...spec(200, 1),
+        model: { kind: "file", path, entry: "build_model" },
+        modelPath: path,
+        data,
+      },
+      { command: env.command, args: env.args },
+      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
+    );
+    return { result, outPath };
+  }
+
+  it.each<{
+    name: string;
+    lines: string;
+    data: Record<string, number | number[]>;
+    error: string;
+  }>([
+    {
+      name: "alias",
+      lines: `    y = data["obs"]
+    for i in eachindex(y)
+        y[i] ~ Normal(mu, 1)
+    end`,
+      data: { obs: [10, 10, 10] },
+      error: "`y` holds the data `obs`, but the model samples it",
+    },
+    {
+      name: "alias_whole_transformed",
+      lines: `    y = log.(data["obs"])
+    y ~ MvNormal(fill(mu, length(y)), I)`,
+      data: { obs: values },
+      error: "`y` holds values computed from the data, but the model samples it",
+    },
+    {
+      name: "transformed_same_name",
+      lines: `    y = data["y"] .- 10
+    for i in eachindex(y)
+        y[i] ~ Normal(mu, 1)
+    end`,
+      data: { y: values },
+      error: "the data key `y` has different values",
+    },
+    {
+      name: "row_count",
+      lines: `    N ~ Normal(0, 1)
+    y = data["y"]
+    for i in eachindex(y)
+        y[i] ~ Normal(mu + N, 1)
+    end`,
+      data: { y: values, N: values.length },
+      error: "`N` is a variable in the model",
+    },
+  ])("refuses $name", async ({ name, lines, data, error }) => {
+    const { result } = await fitTable(name, body(lines), data);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain(error);
+  }, 300_000);
+
+  it("keeps latent storage and an observed N working", async () => {
+    const { result, outPath } = await fitTable(
+      "storage",
+      body(`    y = data["y"]
+    N = data["N"]
+    N ~ Poisson(exp(mu))
+    theta = similar(y)
+    for i in eachindex(y)
+        theta[i] ~ Normal(mu, 1)
+        y[i] ~ Normal(theta[i], 1)
+    end`),
+      { y: values, N: values.length },
+    );
+    expect(result.status, result.error).toBe("ok");
+    const { variables } = parseSamples(readFileSync(outPath, "utf8"));
+    expect([...variables].sort()).toEqual(["mu", ...values.map((_, i) => `theta[${i + 1}]`)]);
+  }, 300_000);
+});
+
 const BUGS_MODEL = `import JuliaBUGS
 
 const model_def = JuliaBUGS.@bugs begin

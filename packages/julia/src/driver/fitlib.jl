@@ -449,6 +449,255 @@ function condition_on_data(model, data)
     return Turing.DynamicPPL.condition(model, (; pairs...))
 end
 
+# What each `~` site's variable held just before the statement ran, in one
+# evaluation of the model. DynamicPPL passes accumulators the container of an
+# indexed site (`y` for `y[i] ~ dist`) but nothing for a whole variable
+# (`y ~ dist`), so `whole` carries those values from the instrumented model.
+struct SiteValues
+    held::Vector{Float64}
+    supplied::Vector{Float64}
+    source::Base.RefValue{Union{Nothing,Symbol}}
+    was_set::Base.RefValue{Bool}
+end
+SiteValues() =
+    SiteValues(Float64[], Float64[], Ref{Union{Nothing,Symbol}}(nothing), Ref(false))
+
+struct SiteProbe
+    sampled::Dict{String,SiteValues}
+    observed::Dict{String,SiteValues}
+    whole::Dict{Symbol,Any}
+    arrays::Vector{Pair{Symbol,AbstractArray}}
+    scalars::Dict{Symbol,Real}
+    lock::ReentrantLock
+end
+SiteProbe(nt) = SiteProbe(
+    Dict{String,SiteValues}(), Dict{String,SiteValues}(), Dict{Symbol,Any}(),
+    [k => a for k in keys(nt) for a in data_arrays(nt[k])],
+    Dict{Symbol,Real}(k => v for (k, v) in pairs(nt) if v isa Real), ReentrantLock(),
+)
+
+data_arrays(_) = AbstractArray[]
+data_arrays(v::AbstractArray) =
+    eltype(v) <: Union{Missing,Real} ? AbstractArray[v] :
+    foldl((out, x) -> append!(out, data_arrays(x)), v; init = AbstractArray[v])
+
+struct ProbeSites <: Turing.DynamicPPL.AbstractAccumulator
+    probe::SiteProbe
+end
+Turing.DynamicPPL.accumulator_name(::ProbeSites) = :ProbeSites
+Base.copy(acc::ProbeSites) = acc
+Turing.DynamicPPL.reset(acc::ProbeSites) = acc
+Turing.DynamicPPL.split(acc::ProbeSites) = acc
+Turing.DynamicPPL.combine(a::ProbeSites, ::ProbeSites) = a
+function Turing.DynamicPPL.accumulate_assume!!(acc::ProbeSites, _val, _tval, _logjac, vn, _right, template)
+    record_site!(acc.probe, acc.probe.sampled, vn, template, nothing)
+    return acc
+end
+function Turing.DynamicPPL.accumulate_observe!!(acc::ProbeSites, _right, left, vn, template)
+    vn isa VarName && record_site!(acc.probe, acc.probe.observed, vn, template, left)
+    return acc
+end
+
+numbers!(out, x) = out
+numbers!(out, x::Real) = (isfinite(x) && push!(out, Float64(x)); out)
+numbers!(out, x::AbstractArray) = begin
+    for i in eachindex(x)
+        isassigned(x, i) && numbers!(out, x[i])
+    end
+    out
+end
+
+# The variable's name without its indices, and what the container holds at the site.
+# In a submodel the name leads with a prefix that is not part of the container, and
+# the template says how many steps to skip.
+function site_value(vn, template)
+    DP, APPL = Turing.DynamicPPL, Turing.DynamicPPL.AbstractPPL
+    optic = APPL.getoptic(vn)
+    if template isa DP.SkipTemplate
+        for _ in 1:skipped(template)
+            optic = APPL.otail(optic)
+        end
+        template = template.value
+    end
+    template isa DP.NoTemplate && return string(vn), nothing, nothing
+    name = chopsuffix(string(vn), chopprefix(string(VarName{:_}(optic)), "_"))
+    value = try
+        optic(template)
+    catch
+        nothing # not assigned yet
+    end
+    return string(name), template, value
+end
+skipped(::Turing.DynamicPPL.SkipTemplate{N}) where {N} = N
+
+function record_site!(probe, sites, vn, template, supplied)
+    lock(probe.lock) do
+        whole = template isa Turing.DynamicPPL.NoTemplate
+        name, template, value = site_value(vn, template)
+        whole && (template = value = pop!(probe.whole, Symbol(name), nothing))
+        site = get!(SiteValues, sites, name)
+        template === nothing || (site.was_set[] = true)
+        before = length(site.held)
+        numbers!(site.held, value)
+        if length(site.held) > before && site.source[] === nothing && template isa AbstractArray
+            i = findfirst(p -> Base.mightalias(last(p), template), probe.arrays)
+            i === nothing || (site.source[] = first(probe.arrays[i]))
+        elseif whole && value isa Real
+            site.source[] = findfirst(==(value), probe.scalars)
+        end
+        numbers!(site.supplied, supplied)
+    end
+    return nothing
+end
+
+note_whole!(whole, name, value) = (whole[name] = value; nothing)
+
+function note_whole_sites(ex, whole)
+    ex isa Expr && ex.head !== :quote || return ex
+    noted = Expr(ex.head, map(a -> note_whole_sites(a, whole), ex.args)...)
+    Meta.isexpr(ex, :call, 3) && ex.args[1] === :~ && ex.args[2] isa Symbol || return noted
+    y = ex.args[2]
+    return :(begin
+        $note_whole!($whole, $(QuoteNode(y)), @isdefined($y) ? $y : nothing)
+        $noted
+    end)
+end
+
+function model_definitions!(out, ex, name)
+    ex isa Expr || return out
+    if ex.head === :macrocall && last(split(string(ex.args[1]), '.')) == "@model"
+        definition = ex.args[end]
+        Meta.isexpr(definition, (:function, :(=)), 2) &&
+            signature_name(definition.args[1]) === name && push!(out, ex)
+    else
+        foreach(a -> model_definitions!(out, a, name), ex.args)
+    end
+    return out
+end
+
+signature_name(ex) = ex isa Expr ? signature_name(ex.args[1]) : ex
+rename_signature(ex, name) =
+    ex isa Expr ? Expr(ex.head, rename_signature(ex.args[1], name), ex.args[2:end]...) : name
+
+# The same model, with each whole-variable `y ~ dist` preceded by a note of what `y`
+# held. `nothing` when its definition cannot be evaluated on its own, as for a model
+# defined inside a function.
+function noting_model(model, whole)
+    try
+        method = first(methods(model.f))
+        source = Meta.parseall(read(String(method.file), String); filename = String(method.file))
+        definitions = model_definitions!(Expr[], source, nameof(model.f))
+        isempty(definitions) && return nothing
+        name = gensym(nameof(model.f))
+        for ex in definitions
+            signature, body = ex.args[end].args
+            noted = Expr(:function, rename_signature(signature, name), note_whole_sites(body, whole))
+            Core.eval(method.module, Expr(:macrocall, ex.args[1:(end - 1)]..., noted))
+        end
+        f = Base.invokelatest(getfield, method.module, name)
+        return Turing.DynamicPPL.Model{false}(f, model.args, model.defaults, model.context)
+    catch
+        return nothing
+    end
+end
+
+function probe_sites(entry, data)
+    DP = Turing.DynamicPPL
+    data = deepcopy(data)
+    probe = SiteProbe(getfield(data, :nt))
+    model = condition_on_data(entry(data), data)
+    noting = noting_model(model, probe.whole)
+    try
+        Base.invokelatest(
+            DP.init!!, StableRNG(1), something(noting, model),
+            DP.OnlyAccsVarInfo(ProbeSites(probe)), DP.InitFromPrior(), DP.UnlinkAll(),
+        )
+    catch
+        # A prior draw can break a model that samples fine. The sites it reached still count.
+    end
+    return probe, noting !== nothing, keys(model.args)
+end
+
+# Values that move when the rows of the data are reordered came from the data, also
+# through a transformation. Leftover memory in an uninitialised array does not.
+moved(a, b) =
+    length(a) == length(b) > 1 && !isapprox(a, b) && isapprox(sort(a), sort(b))
+
+# A variable can hold data and still be sampled, which ignores the data without a
+# word: conditioning goes by name, so `y = data["obs"]; y[i] ~ dist` observes nothing.
+# The opposite also happens. A row count `N` that came with the data fixes a parameter
+# named `N`, and data named `y` replaces a transformed local `y`. Refuse all three.
+# The probe runs on copies, since evaluating a model overwrites the arrays it reads.
+function check_data_use(entry, data)
+    nt = getfield(data, :nt)
+    isempty(nt) && return nothing
+    global_rng = copy(Random.default_rng())
+    problems = try
+        data_use_problems(entry, data, nt)
+    finally
+        copy!(Random.default_rng(), global_rng)
+    end
+    isempty(problems) || error(join(problems, "\n"))
+    return nothing
+end
+
+function data_use_problems(entry, data, nt)
+    probe, noted, argnames = probe_sites(entry, data)
+    problems = String[]
+    as_argument = "pass the values as a model argument, which is always observed: " *
+        "`@model function my_model(y)` with `build_model(data) = my_model(...)`"
+
+    reordered = Ref{Union{Nothing,SiteProbe}}(nothing)
+    function from_data(field, name, held)
+        length(held) > 1 && !allequal(held) || return false
+        if reordered[] === nothing
+            flipped = map(v -> v isa AbstractArray ? reverse(v) : v, nt)
+            reordered[] = first(probe_sites(entry, ModelData(flipped)))
+        end
+        other = get(getfield(reordered[], field), name, nothing)
+        return other !== nothing && moved(held, other.held)
+    end
+
+    for name in sort!(collect(keys(probe.sampled)))
+        site = probe.sampled[name]
+        isempty(site.held) && continue
+        source = site.source[]
+        source === nothing && !from_data(:sampled, name, site.held) && continue
+        from = source === nothing ? "values computed from the data" : "the data `$source`"
+        push!(
+            problems,
+            "`$name` holds $from, but the model samples it, so the fit would ignore those values. " *
+            "Data is observed when its key matches the variable name in `~`. " *
+            "Use one name for both, or $as_argument.",
+        )
+    end
+
+    for name in sort!(collect(keys(probe.observed)))
+        site = probe.observed[name]
+        Symbol(name) in argnames && continue
+        length(site.held) == length(site.supplied) && !isapprox(site.held, site.supplied) || continue
+        from_data(:observed, name, site.held) || continue
+        push!(
+            problems,
+            "`$name` holds values computed from the data, but the data key `$name` has different " *
+            "values and the fit would observe those instead. To observe the computed values, " *
+            "$as_argument.",
+        )
+    end
+
+    if noted && haskey(probe.observed, "N") && !(:N in argnames) && !probe.observed["N"].was_set[] &&
+       nt.N isa Real && any(v -> v isa AbstractArray, nt) &&
+       all(v -> !(v isa AbstractArray) || length(v) == nt.N, nt)
+        push!(
+            problems,
+            "`N` is a variable in the model, but the data has `N` = $(nt.N), its row count " *
+            "(a CSV file gets one automatically), so the fit would hold `N` at that value. " *
+            "Rename the variable to sample it, or add `N = data[\"N\"]` to the model to observe it.",
+        )
+    end
+    return problems
+end
+
 # Build the model and sample in one call so both run in the latest world age:
 # the model methods are defined by `include` at runtime, so a plain call from
 # this (older) world would fail with "method too new". invokelatest fixes that.
@@ -1572,6 +1821,7 @@ function handle_request(request)
                 if resumed !== nothing
                     extra = (; (k => v for (k, v) in pairs(extra) if k != :initial_params)...)
                 end
+                Base.invokelatest(check_data_use, entry, data)
                 chn = Base.invokelatest(
                     build_and_sample, entry, data, sampler, draws, chains, rng;
                     callback = cb, extra, parallel, resume = resumed, chain_selection,
