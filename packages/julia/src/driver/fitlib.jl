@@ -457,23 +457,24 @@ struct SiteValues
     held::Vector{Float64}
     supplied::Vector{Float64}
     source::Base.RefValue{Union{Nothing,Symbol}}
+    scalar::Base.RefValue{Union{Nothing,Real}}
     was_set::Base.RefValue{Bool}
 end
-SiteValues() =
-    SiteValues(Float64[], Float64[], Ref{Union{Nothing,Symbol}}(nothing), Ref(false))
+SiteValues() = SiteValues(
+    Float64[], Float64[], Ref{Union{Nothing,Symbol}}(nothing),
+    Ref{Union{Nothing,Real}}(nothing), Ref(false),
+)
 
 struct SiteProbe
     sampled::Dict{String,SiteValues}
     observed::Dict{String,SiteValues}
     whole::Dict{Symbol,Any}
     arrays::Vector{Pair{Symbol,AbstractArray}}
-    scalars::Dict{Symbol,Real}
     lock::ReentrantLock
 end
 SiteProbe(nt) = SiteProbe(
     Dict{String,SiteValues}(), Dict{String,SiteValues}(), Dict{Symbol,Any}(),
-    [k => a for k in keys(nt) for a in data_arrays(nt[k])],
-    Dict{Symbol,Real}(k => v for (k, v) in pairs(nt) if v isa Real), ReentrantLock(),
+    [k => a for k in keys(nt) for a in data_arrays(nt[k])], ReentrantLock(),
 )
 
 data_arrays(_) = AbstractArray[]
@@ -543,7 +544,7 @@ function record_site!(probe, sites, vn, template, supplied)
             i = findfirst(p -> Base.mightalias(last(p), template), probe.arrays)
             i === nothing || (site.source[] = first(probe.arrays[i]))
         elseif whole && value isa Real
-            site.source[] = findfirst(==(value), probe.scalars)
+            site.scalar[] = value
         end
         numbers!(site.supplied, supplied)
     end
@@ -658,10 +659,24 @@ function data_use_problems(entry, data, nt)
         return other !== nothing && moved(held, other.held)
     end
 
+    # Equal numbers can be a coincidence, so the held value has to follow the data's.
+    function scalar_source(name, held)
+        for (key, v) in pairs(nt)
+            v isa Real && v == held || continue
+            changed = v + max(one(v), abs(v))
+            other = first(probe_sites(entry, ModelData(merge(nt, NamedTuple{(key,)}((changed,))))))
+            haskey(other.sampled, name) && other.sampled[name].scalar[] == changed && return key
+        end
+        return nothing
+    end
+
     for name in sort!(collect(keys(probe.sampled)))
         site = probe.sampled[name]
         isempty(site.held) && continue
         source = site.source[]
+        if source === nothing && site.scalar[] !== nothing
+            source = scalar_source(name, site.scalar[])
+        end
         source === nothing && !from_data(:sampled, name, site.held) && continue
         from = source === nothing ? "values computed from the data" : "the data `$source`"
         push!(

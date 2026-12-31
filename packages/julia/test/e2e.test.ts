@@ -727,6 +727,13 @@ end
       error: "`y` holds values computed from the data, but the model samples it",
     },
     {
+      name: "scalar_alias",
+      lines: `    y = data["obs"]
+    y ~ Normal(mu, 1)`,
+      data: { flag: 10, obs: 10 },
+      error: "`y` holds the data `obs`, but the model samples it",
+    },
+    {
       name: "transformed_same_name",
       lines: `    y = data["y"] .- 10
     for i in eachindex(y)
@@ -749,6 +756,20 @@ end
     const { result } = await fitTable(name, body(lines), data);
     expect(result.status).toBe("error");
     expect(result.error).toContain(error);
+  }, 300_000);
+
+  it("keeps a sampled scalar that happens to equal a data value", async () => {
+    const { result } = await fitTable(
+      "equal_scalar",
+      body(`    y = data["y"]
+    tau = 1.0
+    tau ~ Exponential(1)
+    for i in eachindex(y)
+        y[i] ~ Normal(mu, tau)
+    end`),
+      { y: values, flag: 1 },
+    );
+    expect(result.status, result.error).toBe("ok");
   }, 300_000);
 
   it("keeps latent storage and an observed N working", async () => {
