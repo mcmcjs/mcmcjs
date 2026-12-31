@@ -253,6 +253,7 @@ export function createFitRunner(timeoutMs = 30 * 60_000): FitRunner {
     new Promise((done) => {
       let stdout = "";
       let stderr = "";
+      let stdoutLine = "";
       let pending = "";
       let timedOut = false;
       let cancelled = false;
@@ -316,8 +317,19 @@ export function createFitRunner(timeoutMs = 30 * 60_000): FitRunner {
         if (stderr.length < MAX_CAPTURE) stderr += `${line}\n`;
       };
 
-      child.stdout.on("data", (chunk: Buffer) => {
-        if (stdout.length < MAX_CAPTURE) stdout += chunk.toString("utf8");
+      // Decoding on the stream keeps a character split across two chunks whole.
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        if (stdout.length < MAX_CAPTURE) stdout += chunk;
+        if (!opts?.onLog) return;
+        const lines = (stdoutLine + chunk).split("\n");
+        stdoutLine = lines.pop() ?? "";
+        for (const line of lines) opts.onLog(line, "stdout");
+      });
+      child.stdout.on("end", () => {
+        if (stdoutLine) opts?.onLog?.(stdoutLine, "stdout");
+        stdoutLine = "";
       });
       const drain = async () => {
         if (draining) return;
@@ -354,8 +366,8 @@ export function createFitRunner(timeoutMs = 30 * 60_000): FitRunner {
           }
         }
       };
-      child.stderr.on("data", (chunk: Buffer) => {
-        pending += chunk.toString("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        pending += chunk;
         void drain();
       });
       child.on("error", (error) => {

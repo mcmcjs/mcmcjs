@@ -139,6 +139,31 @@ describe("runFit", () => {
     expect(request.stream_draws).toBe(true);
   });
 
+  it("passes model output to onLog without the driver's provenance record", async () => {
+    const outPath = out();
+    const spawn: FitRunner = async (_command, _args, opts) => {
+      opts?.onLog?.("iteration 1", "stdout");
+      opts?.onLog?.('{"loss":2}', "stdout");
+      opts?.onLog?.(PROVENANCE.trim(), "stdout");
+      opts?.onLog?.("a warning", "stderr");
+      writeFileSync(outPath, SAMPLES);
+      return { stdout: PROVENANCE, stderr: "", code: 0 };
+    };
+    const seen: string[] = [];
+    const result = await runFit(
+      spec(),
+      { command: "/bin/julia", args: [] },
+      {
+        spawn,
+        projectDir: "/proj",
+        outPath,
+        onLog: (line, stream) => seen.push(`${stream}: ${line}`),
+      },
+    );
+    expect(result.status).toBe("ok");
+    expect(seen).toEqual(["stdout: iteration 1", 'stdout: {"loss":2}', "stderr: a warning"]);
+  });
+
   it("rejects a resume without a trusted checksum", async () => {
     const spawn: FitRunner = async () => {
       throw new Error("driver should not be started");

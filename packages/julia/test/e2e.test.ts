@@ -578,6 +578,80 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 300_000);
 
+  it("streams the samples file's columns when names collide or vary between draws", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    // step_size is also a sampler statistic, and extra exists in some draws only.
+    const model = {
+      turing: `using Turing
+@model function build_model(data)
+    println("evaluating the model")
+    step_size ~ Normal(50, 1)
+    m ~ Normal(0, 1)
+    if m > 0
+        extra := m + 100
+    end
+end
+`,
+      juliabugs: `import JuliaBUGS
+const model_def = JuliaBUGS.@bugs begin
+    lp ~ dnorm(50, 1)
+end
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    };
+    for (const [id, variable, stat] of [
+      ["turing", "step_size", "sampler_step_size"],
+      ["juliabugs", "lp", "sampler_lp"],
+    ] as const) {
+      const file = join(dir, `collide-${id}.jl`);
+      writeFileSync(file, model[id]);
+      const base = spec(60, 2);
+      const outPath = join(dir, `collide-${id}.json`);
+      const batches: DrawBatch[] = [];
+      const logs: string[] = [];
+      const result = await runFit(
+        {
+          ...base,
+          backend: { ...base.backend, id },
+          model: { ...base.model, path: file },
+          modelPath: file,
+          data: { n: 1 },
+        },
+        { command: env.command, args: env.args },
+        {
+          spawn: createFitRunner(),
+          projectDir: env.projectDir,
+          outPath,
+          drawBatchSize: 20,
+          onDraws: (batch) => batches.push(batch),
+          onLog: (line) => logs.push(line),
+        },
+      );
+      expect(result.status, result.error).toBe("ok");
+
+      for (const batch of batches) {
+        for (const values of Object.values(batch.draws)) expect(values).toHaveLength(20);
+      }
+      const samples = parseSamples(readFileSync(outPath, "utf8"));
+      const leaves = [...samples.variables, ...samples.sampleStats.keys()];
+      for (let chain = 0; chain < 2; chain++) {
+        const streamed = reconstructChain(batches, chain);
+        expect(Object.keys(streamed).sort()).toEqual([...leaves].sort());
+        for (const leaf of leaves) {
+          expect(streamed[leaf], leaf).toEqual(Array.from(chainView(samples, leaf, chain)));
+        }
+      }
+      expect(pooledMean(samples, variable)).toBeGreaterThan(48);
+      expect(samples.sampleStats.has(stat)).toBe(true);
+      expect(samples.sampleStats.has(variable)).toBe(false);
+      if (id === "turing") {
+        expect(samples.variables).toContain("extra");
+        expect(logs).toContain("evaluating the model");
+        expect(logs.join("\n")).not.toContain("manifest_sha256");
+      }
+    }
+  }, 900_000);
+
   it("waits for an asynchronous draw consumer in a real fit", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "async-stream.samples.json");

@@ -207,6 +207,32 @@ describe("createFitRunner (streaming)", () => {
     expect(result.stderr).toBe("sink failed");
   });
 
+  it("passes stdout lines to onLog, including a last line with no newline", async () => {
+    const seen: string[] = [];
+    const script = "process.stdout.write('one\\ntw'); process.stdout.write('o\\nthree');";
+    const result = await createFitRunner()(process.execPath, ["-e", script], {
+      onLog: (line, stream) => seen.push(`${stream}: ${line}`),
+    });
+    expect(seen).toEqual(["stdout: one", "stdout: two", "stdout: three"]);
+    expect(result.stdout).toBe("one\ntwo\nthree");
+  });
+
+  it("keeps a character that arrives in two chunks whole", async () => {
+    const line = '{"mcmcjs":"draws","chain":0,"seq":0,"iteration":1,"draws":{"θ":[1]}}\n';
+    const split = Buffer.from(line).indexOf(Buffer.from("θ")) + 1;
+    const script = `
+      const line = Buffer.from(${JSON.stringify(line)});
+      const send = (part) => { process.stderr.write(part); process.stdout.write(part); };
+      send(line.subarray(0, ${split}));
+      setTimeout(() => send(line.subarray(${split})), 200);`;
+    const batches: DrawBatch[] = [];
+    const result = await createFitRunner()(process.execPath, ["-e", script], {
+      onDraws: (batch) => batches.push(batch),
+    });
+    expect(batches.map((batch) => batch.draws)).toEqual([{ θ: [1] }]);
+    expect(result.stdout).toBe(line);
+  });
+
   it("routes draw-batch lines to onDraws and keeps them out of stderr", async () => {
     const script = [
       'process.stderr.write(\'{"mcmcjs":"draws","chain":0,"seq":0,"iteration":2,"draws":{"mu":[0.1,0.2]}}\\n\');',
