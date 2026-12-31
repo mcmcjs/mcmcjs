@@ -659,6 +659,11 @@ function data_use_problems(entry, data, nt)
         return other !== nothing && moved(held, other.held)
     end
 
+    # A copy of an outcome, as storage for a latent, ignores nothing.
+    also_observed(held) = any(values(probe.observed)) do site
+        length(site.supplied) == length(held) && isapprox(sort(site.supplied), sort(held))
+    end
+
     # Equal numbers can be a coincidence, so the held value has to follow the data's.
     function scalar_source(name, held)
         for (key, v) in pairs(nt)
@@ -677,7 +682,10 @@ function data_use_problems(entry, data, nt)
         if source === nothing && site.scalar[] !== nothing
             source = scalar_source(name, site.scalar[])
         end
-        source === nothing && !from_data(:sampled, name, site.held) && continue
+        if source === nothing
+            also_observed(site.held) && continue
+            from_data(:sampled, name, site.held) || continue
+        end
         from = source === nothing ? "values computed from the data" : "the data `$source`"
         push!(
             problems,

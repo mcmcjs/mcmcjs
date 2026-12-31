@@ -772,6 +772,20 @@ end
     expect(result.status, result.error).toBe("ok");
   }, 300_000);
 
+  it("keeps latent storage copied from an observed outcome", async () => {
+    const { result } = await fitTable(
+      "copied_storage",
+      body(`    y = data["y"]
+    theta = copy(y)
+    for i in eachindex(y)
+        theta[i] ~ Normal(mu, 1)
+        y[i] ~ Normal(theta[i], 1)
+    end`),
+      { y: values },
+    );
+    expect(result.status, result.error).toBe("ok");
+  }, 300_000);
+
   it("keeps latent storage and an observed N working", async () => {
     const { result, outPath } = await fitTable(
       "storage",
