@@ -317,21 +317,25 @@ function wire_to_vnchain(wire, targets)
     return FlexiChains.FlexiChain{VarName}(nIter, nChains, dict)
 end
 
+# JSON has no Inf/NaN; a non-finite value (e.g. 1/sqrt(tau) under a diffuse
+# prior) becomes null, which the TypeScript parsers read back as NaN.
+wire_value(v) = v === missing || !isfinite(v) ? nothing : Float64(v)
+
 # Expand one sampler transition to canonical scalar leaves (theta -> theta[1], ...),
 # the same names the final samples file uses, so streamed batches reconstruct it.
 # Sampler statistics (acceptance rate, tree depth, ...) ride along under the same
 # names the samples file records as internals, so consumers get per-draw
 # diagnostics without a second channel; Bool stats become 0/1.
 function flatten_draw(transition)
-    out = Pair{String,Float64}[]
+    out = Pair{String,Union{Float64,Nothing}}[]
     for (vn, val) in pairs(transition.params)
         for (leaf, leafval) in Turing.DynamicPPL.varname_and_value_leaves(vn, val)
-            push!(out, string(leaf) => Float64(leafval))
+            push!(out, string(leaf) => wire_value(leafval))
         end
     end
     if hasproperty(transition, :stats)
         for (name, value) in pairs(transition.stats)
-            value isa Real && push!(out, string(name) => Float64(value))
+            value isa Real && push!(out, string(name) => wire_value(value))
         end
     end
     return out
@@ -346,10 +350,11 @@ mutable struct DrawStreamState
     lock::ReentrantLock
     seq::Int
     names::Vector{String}
-    buffer::Dict{String,Vector{Float64}}
+    buffer::Dict{String,Vector{Union{Float64,Nothing}}}
     filled::Int
 end
-DrawStreamState() = DrawStreamState(ReentrantLock(), 0, String[], Dict{String,Vector{Float64}}(), 0)
+DrawStreamState() =
+    DrawStreamState(ReentrantLock(), 0, String[], Dict{String,Vector{Union{Float64,Nothing}}}(), 0)
 
 function draw_streamer(
     draws_per_chain::Int, batch_size::Int, chains::Int;
@@ -365,7 +370,7 @@ function draw_streamer(
     end
     function emit(state, chain, iteration, checkpoint_info)
         state.filled == 0 && return
-        cols = Dict{String,Vector{Float64}}(n => copy(state.buffer[n]) for n in state.names)
+        cols = Dict(n => copy(state.buffer[n]) for n in state.names)
         payload = Dict(
             "mcmcjs" => "draws",
             "chain" => chain + chain_base,
@@ -411,11 +416,11 @@ function draw_streamer(
             if isempty(state.names)
                 for (n, _) in leaves
                     push!(state.names, n)
-                    state.buffer[n] = Float64[]
+                    state.buffer[n] = Union{Float64,Nothing}[]
                 end
             end
             for (n, v) in leaves
-                push!(get!(state.buffer, n, Float64[]), v)
+                push!(get!(state.buffer, n, Union{Float64,Nothing}[]), v)
             end
             state.filled += 1
             if state.filled >= batch_size || iteration >= draws_per_chain
@@ -551,16 +556,13 @@ function vnchain_to_wire(chn; keep = nothing, drop_initial = 0)
     total = nParams + length(extras)
 
     flat = Vector{Union{Float64,Nothing}}(undef, nIter * total * nChains)
-    # JSON has no Inf/NaN; a non-finite draw (e.g. 1/sqrt(tau) under a diffuse
-    # prior) becomes null, which the samples parser reads back as NaN.
-    cell(v) = v === missing || !isfinite(v) ? nothing : Float64(v)
     for c in 1:nChains, (p, src) in enumerate(kept), i in 1:nIter
-        flat[i + (p - 1) * nIter + (c - 1) * nIter * total] = cell(arr[i + drop_initial, c, src])
+        flat[i + (p - 1) * nIter + (c - 1) * nIter * total] = wire_value(arr[i + drop_initial, c, src])
     end
     for (k, (_, draw)) in enumerate(extras)
         p = nParams + k
         for c in 1:nChains, i in 1:nIter
-            flat[i + (p - 1) * nIter + (c - 1) * nIter * total] = cell(draw(i + drop_initial, c))
+            flat[i + (p - 1) * nIter + (c - 1) * nIter * total] = wire_value(draw(i + drop_initial, c))
         end
     end
 
