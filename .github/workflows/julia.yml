@@ -1,0 +1,61 @@
+name: Julia
+
+# Runs the opt-in Julia suite: real Turing and JuliaBUGS fits through the driver
+# in packages/julia/src/driver, which no other workflow executes. The push to main
+# keeps the cache warm for branches.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["packages/core/**", "packages/engine/**", "packages/julia/**", ".github/workflows/julia.yml"]
+  pull_request:
+    paths: ["packages/core/**", "packages/engine/**", "packages/julia/**", ".github/workflows/julia.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: julia-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Precompiled code has to survive a cache restore on a different runner CPU.
+  JULIA_CPU_TARGET: "generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)"
+
+jobs:
+  e2e:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two patterns are complements, so every test runs in exactly one.
+        include:
+          - suite: turing
+            tests: "^(?!.*juliabugs)"
+          - suite: juliabugs
+            tests: "juliabugs"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.julia
+            ~/.juliaup
+            ~/.local/share/mcmcjs
+          key: julia-${{ runner.os }}-${{ hashFiles('packages/julia/src/julia-env/Manifest.toml') }}
+          restore-keys: julia-${{ runner.os }}-
+      - run: pnpm build
+      - name: Install the pinned Julia
+        run: |
+          echo "$HOME/.juliaup/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.juliaup/bin:$PATH" node packages/cli/dist/index.js setup
+      - name: Provision the managed Julia project
+        run: node scripts/provision-julia.mjs
+      - name: Run the Julia suite
+        env:
+          MCMC_E2E: "1"
+          TESTS: ${{ matrix.tests }}
+        run: pnpm exec vitest run packages/julia/test/e2e.test.ts --reporter=verbose -t "$TESTS"
