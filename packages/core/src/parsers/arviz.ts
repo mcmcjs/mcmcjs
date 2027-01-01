@@ -32,14 +32,14 @@ function* productIndices(dims: number[]): Generator<number[]> {
   }
 }
 
-// Reads a nested array at an index tuple; out-of-bounds or non-array yields NaN.
+// Reads a nested array at an index tuple; null, out-of-bounds or non-array yields NaN.
 function readAt(data: unknown, indices: number[]): number {
   let node: unknown = data;
   for (const k of indices) {
     if (!Array.isArray(node) || k >= node.length) return Number.NaN;
     node = node[k];
   }
-  return Number(node);
+  return node == null ? Number.NaN : Number(node);
 }
 
 function ingest(

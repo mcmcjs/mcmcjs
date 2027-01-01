@@ -1,5 +1,57 @@
 # mcmcjs
 
+## 0.36.21
+
+### Patch Changes
+
+- cfc5791: `mcmc fit --help` showed Turing 0.44 as an example for `--package-versions`, where the fit fails with a `MethodError`.
+- Updated dependencies [b39af90]
+- Updated dependencies [cfc5791]
+  - @mcmcjs/julia@0.23.13
+  - @mcmcjs/doodleppl@0.9.2
+
+## 0.36.20
+
+### Patch Changes
+
+- 8c8818e: Commands that read ArviZ JSON, such as `mcmc diagnose`, now treat a null draw as a missing value. They used to count it as 0.
+- dc8cccb: A Turing fit now warns when the model samples a variable that holds data instead of observing it. The warning is printed by `mcmc run`, `mcmc fit`, `mcmc sbc` and `mcmc show`, and saved as `warnings` in the run record and the JSON output.
+- Updated dependencies [8c8818e]
+- Updated dependencies [a4bd9b5]
+- Updated dependencies [d15e7bb]
+- Updated dependencies [dc8cccb]
+- Updated dependencies [20f0298]
+- Updated dependencies [139e482]
+- Updated dependencies [2b141ea]
+- Updated dependencies [9ea2506]
+- Updated dependencies [d15e7bb]
+- Updated dependencies [dc8cccb]
+- Updated dependencies [a73cb74]
+  - @mcmcjs/core@0.14.4
+  - @mcmcjs/julia@0.23.12
+  - @mcmcjs/engine@0.7.4
+  - @mcmcjs/plots@0.8.11
+  - @mcmcjs/stan@0.1.17
+
+## 0.36.19
+
+### Patch Changes
+
+- Updated dependencies [e38ab42]
+  - @mcmcjs/julia@0.23.11
+
+## 0.36.18
+
+### Patch Changes
+
+- 7020536: `mcmc diagnose` showed `n/a` for the R-hat and ESS of a well-mixed discrete variable whenever every split chain started on the same value.
+- Updated dependencies [7020536]
+- Updated dependencies [1198920]
+- Updated dependencies [1198920]
+  - @mcmcjs/diagnostics@0.9.1
+  - @mcmcjs/julia@0.23.10
+  - @mcmcjs/plots@0.8.10
+
 ## 0.36.17
 
 ### Patch Changes

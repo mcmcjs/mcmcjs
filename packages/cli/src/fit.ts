@@ -58,7 +58,13 @@ function resultFields(result: FitResult): Omit<MatrixEntry, "version"> {
     elapsedMs: result.elapsedMs,
     stage: result.stage,
     error: result.error,
+    warnings: result.warnings,
   };
+}
+
+/** One `warning:` line per problem the fit reported. */
+export function formatWarnings(warnings: string[] | undefined): string {
+  return (warnings ?? []).map((w) => `${pc.yellow("warning:")} ${w}\n`).join("");
 }
 
 export function defaultOut(specPath: string): string {
@@ -108,7 +114,7 @@ export function entryHelp(error: string | undefined, modelPath: string, entry?: 
 export function formatMatrix(result: MatrixResult): string {
   const lines = result.entries.map((e) => {
     if (e.status === "ok") {
-      return `${pc.green("ok")}   ${e.version.padEnd(10)} ${e.elapsedMs} ms  ${pc.dim(e.samplesFile ?? "")}`;
+      return `${pc.green("ok")}   ${e.version.padEnd(10)} ${e.elapsedMs} ms  ${pc.dim(e.samplesFile ?? "")}${e.warnings ? `\n${formatWarnings(e.warnings).trimEnd()}` : ""}`;
     }
     if (e.status === "cancelled") {
       return `${pc.yellow("canc")} ${e.version.padEnd(10)} cancelled`;
@@ -136,7 +142,7 @@ export function registerFit(program: Command, ctx: EngineContext): void {
     )
     .option(
       "--package-versions <name=list>",
-      "run the spec across these versions of one managed package (e.g. Turing=0.44,0.45)",
+      "run the spec across these versions of one managed package (e.g. Turing=0.45,0.46)",
     )
     .option("--keep-going", "with --versions/--package-versions, continue after a failure")
     .option(
@@ -387,6 +393,7 @@ export function registerFit(program: Command, ctx: EngineContext): void {
             ? `${JSON.stringify(result, null, 2)}\n`
             : `${formatFitResult(result, channel, `${outPath}.run.json`)}\n`,
         );
+        process.stderr.write(formatWarnings(result.warnings));
         process.exitCode = result.status === "ok" ? 0 : result.status === "cancelled" ? 130 : 1;
       },
     );

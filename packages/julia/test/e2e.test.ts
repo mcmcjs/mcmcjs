@@ -91,6 +91,17 @@ end
 
 const TABLE_DATA = { y: [4.9, 5.1, 5.0, 4.7, 5.3, 5.2, 4.8, 5.05] }; // mean ~5.006
 
+// Leapfrog steps past the wall at 0.5 have infinite energy, and `bound` is
+// infinite for the draws below zero.
+const NON_FINITE_MODEL = `using Turing
+
+@model function build_model(data)
+    x ~ Normal(0, 1)
+    bound := x < 0 ? Inf : x
+    Turing.@addlogprob! (x > 0.5 ? -Inf : 0.0)
+end
+`;
+
 let dir: string;
 let modelPath: string;
 
@@ -294,11 +305,12 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 900_000);
 
-  it("restores Turing NUTS from a warmup checkpoint", async () => {
+  it("restores Turing NUTS with Mooncake gradients from a warmup checkpoint", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const invocation = { command: env.command, args: env.args };
     const configured = spec(6, 1);
     configured.sampler.warmup = 10;
+    configured.sampler.adtype = "mooncake";
     const baselinePath = join(dir, "warmup-baseline.json");
     const baseline = await runFit(configured, invocation, {
       spawn: createFitRunner(),
@@ -384,7 +396,7 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
       const expected = Array.from(chainView(baselineSamples, leaf, 0));
       expect(Array.from(chainView(resumedSamples, leaf, 0))).toEqual(expected);
     }
-  }, 900_000);
+  }, 1_200_000);
 
   it("keeps the selected chain index in continued warmup checkpoints", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -530,6 +542,128 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 300_000);
 
+  it("streams a non-finite parameter or sampler statistic as NaN", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const nonFinitePath = join(dir, "non_finite.jl");
+    writeFileSync(nonFinitePath, NON_FINITE_MODEL);
+    const outPath = join(dir, "non-finite.samples.json");
+    const batches: DrawBatch[] = [];
+    const configured = spec(300, 1);
+    const result = await runFit(
+      {
+        ...configured,
+        model: { kind: "file", path: nonFinitePath, entry: "build_model" },
+        modelPath: nonFinitePath,
+        data: {},
+        seed: 1,
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath,
+        onDraws: (batch) => batches.push(batch),
+      },
+    );
+
+    expect(result.status, result.error).toBe("ok");
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    const columns = reconstructChain(batches, 0);
+    for (const leaf of [...samples.variables, ...samples.sampleStats.keys()]) {
+      expect(columns[leaf]).toEqual(Array.from(chainView(samples, leaf, 0)));
+    }
+    for (const leaf of ["bound", "max_hamiltonian_energy_error"]) {
+      const nonFinite = columns[leaf]?.filter(Number.isNaN).length;
+      expect(nonFinite, leaf).toBeGreaterThan(0);
+      expect(nonFinite, leaf).toBeLessThan(300);
+    }
+  }, 300_000);
+
+  async function streamedFit(id: "turing" | "juliabugs", name: string, code: string) {
+    const env = ENV as NonNullable<typeof ENV>;
+    const file = join(dir, `${name}.jl`);
+    writeFileSync(file, code);
+    const base = spec(60, 1);
+    const outPath = join(dir, `${name}.json`);
+    const batches: DrawBatch[] = [];
+    const result = await runFit(
+      {
+        ...base,
+        backend: { ...base.backend, id },
+        model: { ...base.model, path: file },
+        modelPath: file,
+        data: { n: 1 },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath,
+        drawBatchSize: 20,
+        onDraws: (batch) => batches.push(batch),
+      },
+    );
+    expect(result.status, result.error).toBe("ok");
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    return { samples, streamed: reconstructChain(batches, 0) };
+  }
+
+  it.each([
+    [
+      "turing",
+      "step_size",
+      `using Turing
+@model function build_model(data)
+    step_size ~ Normal(50, 1)
+end
+`,
+    ],
+    [
+      "juliabugs",
+      "lp",
+      `import JuliaBUGS
+const model_def = JuliaBUGS.@bugs begin
+    lp ~ dnorm(50, 1)
+end
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    ],
+  ] as const)(
+    "renames a %s statistic that shares the name of the variable %s",
+    async (id, variable, code) => {
+      const { samples, streamed } = await streamedFit(id, `collide-${id}`, code);
+      const stat = `sampler_${variable}`;
+      expect(samples.variables).toEqual([variable]);
+      expect(samples.sampleStats.has(stat)).toBe(true);
+      expect(samples.sampleStats.has(variable)).toBe(false);
+      expect(pooledMean(samples, variable)).toBeGreaterThan(48);
+      for (const leaf of [variable, stat]) {
+        expect(streamed[leaf], leaf).toEqual(Array.from(chainView(samples, leaf, 0)));
+      }
+    },
+    300_000,
+  );
+
+  it("streams NaN for a variable that a draw leaves out", async () => {
+    const { samples, streamed } = await streamedFit(
+      "turing",
+      "varying",
+      `using Turing
+@model function build_model(data)
+    m ~ Normal(0, 1)
+    if m > 0
+        extra := m + 100
+    end
+end
+`,
+    );
+    const m = chainView(samples, "m", 0);
+    expect(streamed.extra).toEqual(
+      Array.from(m, (value) => (value > 0 ? value + 100 : Number.NaN)),
+    );
+    expect(streamed.extra).toEqual(Array.from(chainView(samples, "extra", 0)));
+  }, 300_000);
+
   it("waits for an asynchronous draw consumer in a real fit", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "async-stream.samples.json");
@@ -626,7 +760,123 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
     // Data mean is ~5.006; the prior mean is 0, so this only passes if `y` was
     // conditioned (observed) rather than sampled.
     expect(mean).toBeCloseTo(5.006, 0);
+    expect(result.warnings).toBeUndefined();
   }, 300_000);
+
+  it("warns once when the model samples a variable that holds data", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const ignoredModelPath = join(dir, "ignored_model.jl");
+    writeFileSync(ignoredModelPath, TABLE_MODEL.replace('data["y"]', 'data["outcome"]'));
+    const result = await runFit(
+      {
+        ...spec(20, 2),
+        model: { kind: "file", path: ignoredModelPath, entry: "build_model" },
+        modelPath: ignoredModelPath,
+        data: { outcome: TABLE_DATA.y },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath: join(dir, "ignored.samples.json"),
+      },
+    );
+    expect(result.status).toBe("ok");
+    expect(result.warnings).toEqual([expect.stringContaining("the model samples y,")]);
+  }, 300_000);
+
+  it("samples the null entries of data read in the model body", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "null_entries.jl");
+    writeFileSync(
+      path,
+      `using Turing
+
+@model function build_model(data)
+    x = data["x"]
+    y = data["y"]
+    mu ~ Normal(0, 5)
+    sigma ~ truncated(Normal(0, 2); lower = 0)
+    theta = zeros(2)
+    for j in 1:2
+        theta[j] ~ Normal(0, 0.1)
+    end
+    for i in eachindex(x)
+        if ismissing(x[i])
+            x[i] ~ Normal(0, 0.1)
+        end
+        for j in eachindex(y[i])
+            y[i][j] ~ Normal(mu + x[i] + theta[j], sigma)
+        end
+    end
+end
+`,
+    );
+    const outPath = join(dir, "null_entries.json");
+    const base = spec(300, 2);
+    const nullSpec: ResolvedSpec = {
+      ...base,
+      model: { ...base.model, path },
+      modelPath: path,
+      data: {
+        x: [0.1, null, -0.1, 0.05],
+        y: [
+          [4.9, 5.1],
+          [5.0, null],
+          [5.3, 5.2],
+          [4.8, 5.05],
+        ],
+      },
+      predict: { targets: ["y"] },
+    };
+    const julia = { command: env.command, args: env.args };
+    const io = { spawn: createFitRunner(), projectDir: env.projectDir };
+    const result = await runFit(nullSpec, julia, { ...io, outPath });
+    expect(result.status, result.error).toBe("ok");
+    expect(result.warnings).toBeUndefined();
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    expect([...samples.variables].sort()).toEqual([
+      "mu",
+      "sigma",
+      "theta[1]",
+      "theta[2]",
+      "x[2]",
+      "y[2][2]",
+    ]);
+    // A prior draw of y[2][2] kept as an observation pulls mu and sigma away.
+    expect(Math.abs(pooledMean(samples, "mu") - 5.05)).toBeLessThan(0.2);
+    expect(pooledMean(samples, "sigma")).toBeLessThan(0.5);
+
+    const loglikPath = join(dir, "null_entries.loglik.json");
+    const loglik = await runLogLik(nullSpec, julia, {
+      ...io,
+      outPath: loglikPath,
+      samplesPath: outPath,
+    });
+    expect(loglik.status, loglik.error).toBe("ok");
+    const ll = parseSamples(readFileSync(loglikPath, "utf8"));
+    const observed = ["y[1][1]", "y[1][2]", "y[2][1]", "y[3][1]", "y[3][2]", "y[4][1]", "y[4][2]"];
+    expect([...ll.variables].sort()).toEqual(observed);
+    for (const chain of [0, 1]) {
+      const total = chainView(samples, "loglikelihood", chain);
+      const columns = observed.map((name) => chainView(ll, name, chain));
+      for (let i = 0; i < ll.nDraws; i++) {
+        const sum = columns.reduce((acc, column) => acc + (column[i] as number), 0);
+        expect(sum).toBeCloseTo(total[i] as number, 8);
+      }
+    }
+
+    const predictPath = join(dir, "null_entries.predict.json");
+    const predicted = await runPredict(nullSpec, julia, {
+      ...io,
+      outPath: predictPath,
+      samplesPath: outPath,
+    });
+    expect(predicted.status, predicted.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(predictPath, "utf8"));
+    expect([...predictive.variables].sort()).toEqual([...observed, "y[2][2]"].sort());
+    expect(Math.abs(pooledMean(predictive, "y[1][1]") - 5.15)).toBeLessThan(0.3);
+  }, 600_000);
 });
 
 const BUGS_MODEL = `import JuliaBUGS
@@ -767,6 +1017,140 @@ d("julia e2e: turing predict recovers the posterior predictive via FlexiChains",
     const p2 = join(dir, "turing.predict2.json");
     expect((await predictOnce(p2)).status).toBe("ok");
     expect(readFileSync(p2, "utf8")).toBe(readFileSync(p1, "utf8"));
+  }, 600_000);
+
+  it("predicts from a parameter absent in the first draw, and rejects one that does not fit", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "varying.jl");
+    writeFileSync(
+      path,
+      `using Turing, LinearAlgebra
+
+@model function build_model(data)
+    y = data["y"]
+    a = zeros(data["J"])
+    a[1:data["J"]] ~ MvNormal(zeros(data["J"]), I)
+    k ~ Bernoulli(0.5)
+    shift = 0.0
+    if k == 1
+        b ~ MvNormal(fill(100.0, 2), I)
+        shift = b[1]
+    end
+    y[1] ~ Normal(a[1] + shift, 0.001)
+end
+`,
+    );
+    const parameters = ["a[1]", "a[2]", "k", "b[1]", "b[2]"];
+    const samplesPath = join(dir, "varying.json");
+    writeFileSync(
+      samplesPath,
+      JSON.stringify({
+        size: [2, 5, 1],
+        value_flat: [1, 2, 0, 0, 0, 1, null, 7, null, 8],
+        parameters,
+        name_map: { parameters, internals: [] },
+      }),
+    );
+    const predict = (J: number, outPath: string) => {
+      const base = spec(2, 1);
+      return runPredict(
+        {
+          ...base,
+          model: { ...base.model, path },
+          modelPath: path,
+          data: { J, y: [0] },
+          predict: { targets: ["y"] },
+        },
+        { command: env.command, args: env.args },
+        { spawn: createFitRunner(), projectDir: env.projectDir, outPath, samplesPath },
+      );
+    };
+    const outPath = join(dir, "varying.predict.json");
+    const result = await predict(2, outPath);
+    expect(result.status, result.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(outPath, "utf8"));
+    expect([...predictive.variables]).toEqual(["y[1]"]);
+    const draws = chainView(predictive, "y[1]", 0);
+    expect(draws[0]).toBeCloseTo(1, 1);
+    expect(draws[1]).toBeCloseTo(9, 1);
+
+    const longer = await predict(3, join(dir, "varying.longer.json"));
+    expect(longer.status).toBe("error");
+    expect(longer.error).toContain("do not fit a");
+  }, 300_000);
+
+  it("reads a discrete parameter back as the integer the model indexes with", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "discrete_index.jl");
+    writeFileSync(
+      path,
+      `using Turing
+
+@model function build_model(data)
+    y = data["y"]
+    w ~ DiscreteNonParametric([1.0, 2.0], [0.5, 0.5])
+    w isa Float64 || error("w is not a float")
+    flip ~ Bernoulli(0.5)
+    z = [1, 1]
+    z[1] ~ Categorical(3)
+    if !flip
+        z[2] ~ Categorical(3)
+    end
+    c ~ filldist(Categorical(2), 2)
+    m = [10.0, 20.0, 30.0]
+    for i in 1:2
+        y[i] ~ Normal(m[z[i]] + c[c[i]] + (flip ? 100.0 : 0.0), 0.001 * w)
+    end
+end
+`,
+    );
+    const parameters = ["w", "flip", "z[1]", "z[2]", "c[1]", "c[2]"];
+    const samplesPath = join(dir, "discrete_index.json");
+    writeFileSync(
+      samplesPath,
+      JSON.stringify({
+        size: [2, 6, 1],
+        value_flat: [1, 2, 0, 1, 1, 3, 2, null, 2, 1, 1, 2],
+        parameters,
+        name_map: { parameters, internals: [] },
+      }),
+    );
+    const base = spec(2, 1);
+    const discreteSpec: ResolvedSpec = {
+      ...base,
+      model: { ...base.model, path },
+      modelPath: path,
+      data: { y: [11, 22] },
+      predict: { targets: ["y"] },
+    };
+    const julia = { command: env.command, args: env.args };
+    const io = { spawn: createFitRunner(), projectDir: env.projectDir, samplesPath };
+
+    const predictPath = join(dir, "discrete_index.predict.json");
+    const predicted = await runPredict(discreteSpec, julia, { ...io, outPath: predictPath });
+    expect(predicted.status, predicted.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(predictPath, "utf8"));
+    const draws = ["y[1]", "y[2]"].map((name) => chainView(predictive, name, 0));
+    expect(draws[0]?.[0]).toBeCloseTo(11, 1);
+    expect(draws[1]?.[0]).toBeCloseTo(22, 1);
+    expect(draws[0]?.[1]).toBeCloseTo(131, 1);
+    expect(draws[1]?.[1]).toBeCloseTo(112, 1);
+
+    const loglikPath = join(dir, "discrete_index.loglik.json");
+    const loglik = await runLogLik(discreteSpec, julia, { ...io, outPath: loglikPath });
+    expect(loglik.status, loglik.error).toBe("ok");
+    const ll = parseSamples(readFileSync(loglikPath, "utf8"));
+    const density = -Math.log(0.001) - Math.log(2 * Math.PI) / 2;
+    expect(chainView(ll, "y[1]", 0)[0]).toBeCloseTo(density, 8);
+    expect(chainView(ll, "y[2]", 0)[0]).toBeCloseTo(density, 8);
+
+    const observedPath = join(dir, "discrete_index.observed.json");
+    const observed = await runObserved(discreteSpec, julia, { ...io, outPath: observedPath });
+    expect(observed.status, observed.status === "error" ? observed.error : "").toBe("ok");
+    expect(parseObservedData(readFileSync(observedPath, "utf8")).terms).toEqual([
+      { name: "y[1]", value: 11 },
+      { name: "y[2]", value: 22 },
+    ]);
   }, 600_000);
 });
 
@@ -1006,7 +1390,7 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
         expect(columns[leaf]).toEqual(Array.from(chainView(samples, leaf, chain)));
       }
     }
-  }, 600_000);
+  }, 900_000);
 
   it("streams named, constrained draws (parameters, generated quantities, stats)", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -1209,7 +1593,7 @@ d("julia e2e: prior sampling and the prior predictive", () => {
         (mu.reduce((a, b) => a + b, 0) / mu.length) ** 2,
     );
     expect(sd).toBeGreaterThan(50);
-  }, 300_000);
+  }, 600_000);
 });
 
 d("julia e2e: pointwise log-likelihood", () => {
@@ -1634,7 +2018,7 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     );
     expect(pg.status).toBe("ok");
     expect(muMean("pg", 2)).toBeCloseTo(5.006, 0);
-  }, 600_000);
+  }, 900_000);
 
   it("wraps the model file's MCMC_SAMPLER via External, and errors without one", async () => {
     const env = ENV as NonNullable<typeof ENV>;

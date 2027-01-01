@@ -50,11 +50,12 @@ import { ZodError } from "zod";
 import { pickModel } from "./browse";
 import { convertGraph } from "./convert";
 import { buildDiagnosticsReport, type DiagnosticsReport, formatReportHuman } from "./diagnose";
-import { backendLabel, entryHelp, formatFitResult } from "./fit";
+import { backendLabel, entryHelp, formatFitResult, formatWarnings } from "./fit";
 import { installRunner } from "./julia";
 import { parseFloatOption, parseIntOption } from "./options";
 import { rendererFor } from "./progress";
 import { openInBrowser, resolveAppUrl, stageReport } from "./report";
+import { readRecord } from "./show";
 import { timeAgo } from "./store-cli";
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
@@ -831,8 +832,10 @@ export function registerRun(program: Command, ctx: EngineContext): void {
             );
           }
         }
+        const warnings = readRecord(dir)?.warnings;
         if (opts.json) {
-          const payload = { run: { id: runId, dir, cached }, spec, fit: fit ?? null, report };
+          const run = { id: runId, dir, cached, ...(warnings ? { warnings } : {}) };
+          const payload = { run, spec, fit: fit ?? null, report };
           process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
         } else {
           humanOut.write(formatReportHuman(report));
@@ -855,6 +858,7 @@ export function registerRun(program: Command, ctx: EngineContext): void {
             say(`${pc.dim("view:")} mcmc report`);
           }
         }
+        process.stderr.write(formatWarnings(warnings));
         process.exitCode = report.converged ? 0 : 2;
       };
 

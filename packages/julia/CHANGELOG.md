@@ -1,5 +1,43 @@
 # @mcmcjs/julia
 
+## 0.23.13
+
+### Patch Changes
+
+- b39af90: Pointwise log-likelihoods, LOO, observed values and posterior predictions now work for a Turing model that uses a discrete parameter as an index, as in `m[z[i]]`, or a `Bernoulli` one as a condition. Before, they failed with errors such as `invalid index: 1.0 of type Float64`.
+
+## 0.23.12
+
+### Patch Changes
+
+- a4bd9b5: Pointwise log-likelihoods, LOO and posterior predictions now work for a Turing model that samples a parameter one element at a time, as in `theta[i] ~ Normal(mu, tau)`, or has a null outcome. Before, they failed with a `convert` error. Nested names such as `y[2][1]` also work. Predictions now stop with an error when the fitted values do not fit the model, instead of drawing that parameter from its prior.
+- dc8cccb: A Turing fit now warns when the model samples a variable that holds data instead of observing it. The warning is printed by `mcmc run`, `mcmc fit`, `mcmc sbc` and `mcmc show`, and saved as `warnings` in the run record and the JSON output.
+- 20f0298: The Julia driver and pinned environment are inlined from their source files at build time instead of from a committed generated file. The published package behaves the same.
+- 139e482: Turing NUTS fits that write checkpoints now work with Mooncake gradients. They used to fail when the first checkpoint was written.
+- 2b141ea: A Turing model that reads its data in the body now samples a null entry. Before, the first value drawn for it was kept in the data and counted as an observation, which shifted the other parameters.
+- 9ea2506: Turing fits that stream draws failed with `Inf not allowed to be written in JSON spec` when a parameter or sampler statistic was not finite. The value now streams as null, the same as in the samples file, and reads back as NaN.
+- d15e7bb: Streamed draws now carry the same columns as the samples file when a variable is missing from some draws, or when a variable shares its name with a sampler statistic. In the second case the statistic is written as `sampler_<name>`. Output a model prints to stdout now reaches `onLog`, without the driver's own provenance line.
+- dc8cccb: Update the shipped Julia environment to Turing 0.49.1, which fixes biased draws from the particle Gibbs (`PG`) sampler. Draws for the same seed can differ from earlier versions.
+- Updated dependencies [8c8818e]
+- Updated dependencies [d15e7bb]
+- Updated dependencies [dc8cccb]
+- Updated dependencies [a73cb74]
+  - @mcmcjs/core@0.14.4
+  - @mcmcjs/engine@0.7.4
+
+## 0.23.11
+
+### Patch Changes
+
+- e38ab42: Resolve the shipped Julia environment against JuliaBUGS 0.18.4, where `step(0)` is 1, `rank` and `logfact` match BUGS, `dgev` no longer rejects valid parameters, and auto-marginalized fits no longer reserve a million cache entries on every evaluation or sum the model out again for every recovered latent.
+
+## 0.23.10
+
+### Patch Changes
+
+- 1198920: Resolve the shipped Julia environment against JuliaBUGS 0.18.3, which keeps only complete initial values, no longer reads values from a previous evaluation in generated loops, sums multinomial latents out under auto-marginalization, and gives `dlogis`, `ddexp` and `dpar` their BUGS parameterizations.
+- 1198920: Resolve the shipped Julia environment against Mooncake 0.5.74, whose gradients of `inv`, `det`, `logabsdet` and `\` on a dense matrix no longer drop the entries outside a triangle when the matrix is triangular, and whose gradient of `x^p` for two floats no longer goes through a complex logarithm.
+
 ## 0.23.9
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # mcmcjs-report
 
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [8c8818e]
+- Updated dependencies [855c0ef]
+- Updated dependencies [dc8cccb]
+- Updated dependencies [a73cb74]
+  - @mcmcjs/core@0.14.4
+  - @mcmcjs/charts@0.7.1
+  - @mcmcjs/plots@0.8.11
+
+## 0.0.17
+
+### Patch Changes
+
+- @mcmcjs/plots@0.8.10
+
 ## 0.0.16
 
 ### Patch Changes

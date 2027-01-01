@@ -1,5 +1,11 @@
 # @mcmcjs/charts
 
+## 0.7.1
+
+### Patch Changes
+
+- 855c0ef: Hover tooltips show axis labels, series labels and `data-tip` text exactly as written, so a variable name containing `<` or `"` no longer breaks the markup.
+
 ## 0.7.0
 
 ### Minor Changes

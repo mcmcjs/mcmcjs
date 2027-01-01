@@ -39,6 +39,8 @@ The per-draw sampler statistics travel in the same file, under `name_map.interna
 A NUTS fit captures, among others, `acceptance_rate`, `tree_depth`, `n_steps`, `step_size`, `hamiltonian_energy` (the energy used by the energy plot), and `numerical_error` (the divergence flag the diagnostics count).
 This is why `mcmc diagnose` can report divergences and `mcmc plot --kind energy` works straight from the samples file.
 
+When a model variable has the same name as a statistic, the variable keeps the name and the statistic is written as `sampler_<name>`, for example `sampler_step_size`.
+
 ## Formats the CLI can read
 
 `parseSamples` auto-detects the format of an input file, so `diagnose`, `summary`, `plot`, and `samples` accept any of:

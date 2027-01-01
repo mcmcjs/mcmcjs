@@ -52,7 +52,8 @@ export function diagnoseChains(chains: Float64Array[], credMass = 0.94): Variabl
 /**
  * Whether a variable's diagnostics are undefined because it does not vary, as
  * opposed to because its draws are unusable. R-hat and ESS are NaN as soon as
- * any one chain is effectively constant (`_isFiniteAndVaries`, following Stan),
+ * any one chain is effectively constant (`_isFiniteAndVaries`, stricter than
+ * Stan, which since stan-dev/stan#3454 computes them unless every chain is),
  * so a recovered discrete latent that sits on one value in one chain and moves
  * once in another lands here too, not only an everywhere-constant one. Such a
  * variable carries no evidence either way about convergence.

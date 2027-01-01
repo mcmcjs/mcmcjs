@@ -11,6 +11,7 @@ export interface MatrixEntry {
   elapsedMs: number;
   stage?: FitResult["stage"];
   error?: string;
+  warnings?: string[];
 }
 
 export interface MatrixResult {
@@ -69,6 +70,7 @@ export async function runMatrix(
         elapsedMs: result.elapsedMs,
         stage: result.stage,
         error: result.error,
+        warnings: result.warnings,
       };
     } catch (error) {
       entry = { version, status: "error", elapsedMs: 0, error: (error as Error).message };

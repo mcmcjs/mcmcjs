@@ -1,5 +1,11 @@
 # @mcmcjs/doodleppl
 
+## 0.9.2
+
+### Patch Changes
+
+- cfc5791: The published package was missing its `LICENSE` file.
+
 ## 0.9.1
 
 ### Patch Changes
