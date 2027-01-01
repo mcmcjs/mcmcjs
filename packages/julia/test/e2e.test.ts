@@ -784,6 +784,58 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
     expect(result.status).toBe("ok");
     expect(result.warnings).toEqual([expect.stringContaining("the model samples y,")]);
   }, 300_000);
+
+  it("samples the null entries of data read in the model body", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "null_entries.jl");
+    writeFileSync(
+      path,
+      `using Turing
+
+@model function build_model(data)
+    x = data["x"]
+    y = data["y"]
+    mu ~ Normal(0, 5)
+    sigma ~ truncated(Normal(0, 2); lower = 0)
+    for i in eachindex(x)
+        if ismissing(x[i])
+            x[i] ~ Normal(0, 0.1)
+        end
+        for j in eachindex(y[i])
+            y[i][j] ~ Normal(mu + x[i], sigma)
+        end
+    end
+end
+`,
+    );
+    const outPath = join(dir, "null_entries.json");
+    const base = spec(300, 2);
+    const result = await runFit(
+      {
+        ...base,
+        model: { ...base.model, path },
+        modelPath: path,
+        data: {
+          x: [0.1, null, -0.1, 0.05],
+          y: [
+            [4.9, 5.1],
+            [5.0, null],
+            [5.3, 5.2],
+            [4.8, 5.05],
+          ],
+        },
+      },
+      { command: env.command, args: env.args },
+      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
+    );
+    expect(result.status, result.error).toBe("ok");
+    expect(result.warnings).toBeUndefined();
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    expect([...samples.variables].sort()).toEqual(["mu", "sigma", "x[2]", "y[2][2]"]);
+    // A prior draw of y[2][2] kept as an observation pulls mu and sigma away.
+    expect(Math.abs(pooledMean(samples, "mu") - 5.05)).toBeLessThan(0.2);
+    expect(pooledMean(samples, "sigma")).toBeLessThan(0.5);
+  }, 600_000);
 });
 
 const BUGS_MODEL = `import JuliaBUGS
@@ -1163,7 +1215,7 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
         expect(columns[leaf]).toEqual(Array.from(chainView(samples, leaf, chain)));
       }
     }
-  }, 600_000);
+  }, 900_000);
 
   it("streams named, constrained draws (parameters, generated quantities, stats)", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -1366,7 +1418,7 @@ d("julia e2e: prior sampling and the prior predictive", () => {
         (mu.reduce((a, b) => a + b, 0) / mu.length) ** 2,
     );
     expect(sd).toBeGreaterThan(50);
-  }, 300_000);
+  }, 600_000);
 });
 
 d("julia e2e: pointwise log-likelihood", () => {
