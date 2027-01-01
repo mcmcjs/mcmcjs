@@ -1,6 +1,14 @@
 # Loads the MCMCJSDriver package beside this file into the active project.
 push!(LOAD_PATH, @__DIR__)
 
+# The packages the driver uses belong to the user's project, so they load, and compile
+# if needed, from the user's depot. If that fails, loading the driver tries again.
+try
+    import JSON, StableRNGs, Turing, JuliaBUGS, AdvancedHMC, SliceSampling
+    import ForwardDiff, Mooncake, ReverseDiff, FlexiChains, DimensionalData
+catch
+end
+
 # Julia keeps one compiled copy of a package per project and depot. A depot beside
 # the driver keeps the copies of two installed driver versions apart.
 let depots = [joinpath(@__DIR__, "depot")]
