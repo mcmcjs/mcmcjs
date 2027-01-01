@@ -2,11 +2,16 @@
 push!(LOAD_PATH, @__DIR__)
 
 # The packages the driver uses belong to the user's project, so they load, and compile
-# if needed, from the user's depot. If that fails, loading the driver tries again.
-try
-    import JSON, StableRNGs, Turing, JuliaBUGS, AdvancedHMC, SliceSampling
-    import ForwardDiff, Mooncake, ReverseDiff, FlexiChains, DimensionalData
-catch
+# if needed, from the user's depot. One that fails here, such as a package the project
+# has only indirectly, loads with the driver.
+for name in (
+    :JSON, :StableRNGs, :Turing, :JuliaBUGS, :AdvancedHMC, :SliceSampling,
+    :ForwardDiff, :Mooncake, :ReverseDiff, :FlexiChains, :DimensionalData,
+)
+    try
+        @eval import $name
+    catch
+    end
 end
 
 # Julia keeps one compiled copy of a package per project and depot. A depot beside

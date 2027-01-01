@@ -41,6 +41,18 @@ describe("ensureProject", () => {
     expect(managedProjectReady(dir)).toBe(true);
   });
 
+  it("keeps FlexiChains at a version the driver reads, unless the user pins it", async () => {
+    const codes: string[] = [];
+    const run: CommandRunner = async (_bin, args) => {
+      codes.push(args.at(-1) as string);
+      return "";
+    };
+    await ensureProject("/bin/julia", run, freshDir(), { Turing: "0.44" });
+    await ensureProject("/bin/julia", run, freshDir(), { FlexiChains: "0.7" });
+    expect(codes[0]).toContain('name="FlexiChains", version="0.5-0.6"');
+    expect(codes[1]).toContain('name="FlexiChains", version="0.7"');
+  });
+
   it("is a no-op once provisioned with the current package set", async () => {
     const dir = freshDir();
     let calls = 0;

@@ -28,6 +28,12 @@ const PACKAGES = [
   "StatsFuns",
 ];
 
+/**
+ * The FlexiChains versions the driver reads. Turing 0.44 does not limit FlexiChains,
+ * so a fresh resolve would pair it with 0.7, which cannot convert its draws.
+ */
+const DRIVER_RANGES: PackagePins = { FlexiChains: "0.5-0.6" };
+
 /** Version pins for managed packages, by name (e.g. { Turing: "0.45" }). */
 export type PackagePins = Record<string, string>;
 
@@ -106,7 +112,7 @@ function expectedSentinel(pins?: PackagePins): string {
     gen: PROVISION_GENERATION,
     manifest: shippedManifestHash(),
     packages: [...PACKAGES].sort(),
-    pins: pins ?? {},
+    pins: hasPins(pins) ? { ...DRIVER_RANGES, ...pins } : {},
   });
 }
 
@@ -137,7 +143,7 @@ export function managedProjectReady(
  */
 function packageSpecsCode(pins?: PackagePins): string {
   const specs = PACKAGES.map((name) => {
-    const version = pins?.[name];
+    const version = pins?.[name] ?? DRIVER_RANGES[name];
     return version
       ? `Pkg.PackageSpec(name=${JSON.stringify(name)}, version=${JSON.stringify(version)})`
       : `Pkg.PackageSpec(name=${JSON.stringify(name)})`;
