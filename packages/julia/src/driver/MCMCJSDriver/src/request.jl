@@ -2,11 +2,11 @@
 
 function provenance()
     packages = Dict{String,String}()
-    for (_, info) in Pkg.dependencies()
-        if info.name in
-           ("Turing", "FlexiChains", "DynamicPPL", "AbstractMCMC", "JuliaBUGS", "AdvancedHMC", "SliceSampling", "ForwardDiff", "Mooncake", "ADTypes") &&
-           info.version !== nothing
-            packages[info.name] = string(info.version)
+    # Pkg.dependencies() gives the same versions, but fails in a read-only depot.
+    for (id, mod) in Base.loaded_modules
+        if id.name in
+           ("Turing", "FlexiChains", "DynamicPPL", "AbstractMCMC", "JuliaBUGS", "AdvancedHMC", "SliceSampling", "ForwardDiff", "Mooncake", "ADTypes")
+            packages[id.name] = string(pkgversion(mod))
         end
     end
     manifest = joinpath(dirname(Base.active_project()), "Manifest.toml")

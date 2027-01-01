@@ -13,7 +13,6 @@ using StableRNGs
 using Turing
 using Turing: VarName
 using SHA
-using Pkg
 import Serialization
 # Imported (not `using`) so their exports do not clash with Turing's.
 import JuliaBUGS
