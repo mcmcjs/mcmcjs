@@ -797,12 +797,16 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
     y = data["y"]
     mu ~ Normal(0, 5)
     sigma ~ truncated(Normal(0, 2); lower = 0)
+    theta = zeros(2)
+    for j in 1:2
+        theta[j] ~ Normal(0, 0.1)
+    end
     for i in eachindex(x)
         if ismissing(x[i])
             x[i] ~ Normal(0, 0.1)
         end
         for j in eachindex(y[i])
-            y[i][j] ~ Normal(mu + x[i], sigma)
+            y[i][j] ~ Normal(mu + x[i] + theta[j], sigma)
         end
     end
 end
@@ -810,31 +814,68 @@ end
     );
     const outPath = join(dir, "null_entries.json");
     const base = spec(300, 2);
-    const result = await runFit(
-      {
-        ...base,
-        model: { ...base.model, path },
-        modelPath: path,
-        data: {
-          x: [0.1, null, -0.1, 0.05],
-          y: [
-            [4.9, 5.1],
-            [5.0, null],
-            [5.3, 5.2],
-            [4.8, 5.05],
-          ],
-        },
+    const nullSpec: ResolvedSpec = {
+      ...base,
+      model: { ...base.model, path },
+      modelPath: path,
+      data: {
+        x: [0.1, null, -0.1, 0.05],
+        y: [
+          [4.9, 5.1],
+          [5.0, null],
+          [5.3, 5.2],
+          [4.8, 5.05],
+        ],
       },
-      { command: env.command, args: env.args },
-      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
-    );
+      predict: { targets: ["y"] },
+    };
+    const julia = { command: env.command, args: env.args };
+    const io = { spawn: createFitRunner(), projectDir: env.projectDir };
+    const result = await runFit(nullSpec, julia, { ...io, outPath });
     expect(result.status, result.error).toBe("ok");
     expect(result.warnings).toBeUndefined();
     const samples = parseSamples(readFileSync(outPath, "utf8"));
-    expect([...samples.variables].sort()).toEqual(["mu", "sigma", "x[2]", "y[2][2]"]);
+    expect([...samples.variables].sort()).toEqual([
+      "mu",
+      "sigma",
+      "theta[1]",
+      "theta[2]",
+      "x[2]",
+      "y[2][2]",
+    ]);
     // A prior draw of y[2][2] kept as an observation pulls mu and sigma away.
     expect(Math.abs(pooledMean(samples, "mu") - 5.05)).toBeLessThan(0.2);
     expect(pooledMean(samples, "sigma")).toBeLessThan(0.5);
+
+    const loglikPath = join(dir, "null_entries.loglik.json");
+    const loglik = await runLogLik(nullSpec, julia, {
+      ...io,
+      outPath: loglikPath,
+      samplesPath: outPath,
+    });
+    expect(loglik.status, loglik.error).toBe("ok");
+    const ll = parseSamples(readFileSync(loglikPath, "utf8"));
+    const observed = ["y[1][1]", "y[1][2]", "y[2][1]", "y[3][1]", "y[3][2]", "y[4][1]", "y[4][2]"];
+    expect([...ll.variables].sort()).toEqual(observed);
+    for (const chain of [0, 1]) {
+      const total = chainView(samples, "loglikelihood", chain);
+      const columns = observed.map((name) => chainView(ll, name, chain));
+      for (let i = 0; i < ll.nDraws; i++) {
+        const sum = columns.reduce((acc, column) => acc + (column[i] as number), 0);
+        expect(sum).toBeCloseTo(total[i] as number, 8);
+      }
+    }
+
+    const predictPath = join(dir, "null_entries.predict.json");
+    const predicted = await runPredict(nullSpec, julia, {
+      ...io,
+      outPath: predictPath,
+      samplesPath: outPath,
+    });
+    expect(predicted.status, predicted.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(predictPath, "utf8"));
+    expect([...predictive.variables].sort()).toEqual([...observed, "y[2][2]"].sort());
+    expect(Math.abs(pooledMean(predictive, "y[1][1]") - 5.15)).toBeLessThan(0.3);
   }, 600_000);
 });
 
@@ -977,6 +1018,66 @@ d("julia e2e: turing predict recovers the posterior predictive via FlexiChains",
     expect((await predictOnce(p2)).status).toBe("ok");
     expect(readFileSync(p2, "utf8")).toBe(readFileSync(p1, "utf8"));
   }, 600_000);
+
+  it("predicts from a parameter absent in the first draw, and rejects one that does not fit", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "varying.jl");
+    writeFileSync(
+      path,
+      `using Turing, LinearAlgebra
+
+@model function build_model(data)
+    y = data["y"]
+    a = zeros(data["J"])
+    a[1:data["J"]] ~ MvNormal(zeros(data["J"]), I)
+    k ~ Bernoulli(0.5)
+    shift = 0.0
+    if k == 1
+        b ~ MvNormal(fill(100.0, 2), I)
+        shift = b[1]
+    end
+    y[1] ~ Normal(a[1] + shift, 0.001)
+end
+`,
+    );
+    const parameters = ["a[1]", "a[2]", "k", "b[1]", "b[2]"];
+    const samplesPath = join(dir, "varying.json");
+    writeFileSync(
+      samplesPath,
+      JSON.stringify({
+        size: [2, 5, 1],
+        value_flat: [1, 2, 0, 0, 0, 1, null, 7, null, 8],
+        parameters,
+        name_map: { parameters, internals: [] },
+      }),
+    );
+    const predict = (J: number, outPath: string) => {
+      const base = spec(2, 1);
+      return runPredict(
+        {
+          ...base,
+          model: { ...base.model, path },
+          modelPath: path,
+          data: { J, y: [0] },
+          predict: { targets: ["y"] },
+        },
+        { command: env.command, args: env.args },
+        { spawn: createFitRunner(), projectDir: env.projectDir, outPath, samplesPath },
+      );
+    };
+    const outPath = join(dir, "varying.predict.json");
+    const result = await predict(2, outPath);
+    expect(result.status, result.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(outPath, "utf8"));
+    expect([...predictive.variables]).toEqual(["y[1]"]);
+    const draws = chainView(predictive, "y[1]", 0);
+    expect(draws[0]).toBeCloseTo(1, 1);
+    expect(draws[1]).toBeCloseTo(9, 1);
+
+    const longer = await predict(3, join(dir, "varying.longer.json"));
+    expect(longer.status).toBe("error");
+    expect(longer.error).toContain("do not fit a");
+  }, 300_000);
 });
 
 d("julia e2e: juliabugs streams draws that reconstruct the final samples", () => {

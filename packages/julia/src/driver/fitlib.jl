@@ -298,59 +298,72 @@ allow_missing(x) = x
 bugs_namedtuple(data) =
     (; (Symbol(k) => allow_missing(narrow(to_missing(v))) for (k, v) in data)...)
 
-# Rebuild a posterior VNChain (latents only) from our samples wire so it can feed
-# Turing's predict. Scalar leaves are regrouped into their array-valued VarName
-# (theta[1..8] -> @varname(theta) holding an 8-vector), so predict matches the
-# model's parameters exactly instead of relying on leaf reconstruction. Target
-# outcome columns are excluded.
-function wire_to_vnchain(wire, targets)
+# Rebuild a posterior VNChain from our samples wire so it can feed Turing's predict and
+# pointwise log-likelihoods. The wire has one column per scalar leaf, but Turing looks a
+# parameter up under the name the model samples it by: theta for a whole vector, theta[2]
+# or y[2][1] for one element. Running the model at the first draw gives those names. Columns
+# it does not cover keep their leaf name, and its structure lets Turing assemble them.
+function wire_to_vnchain(wire, model)
     sz = wire["size"]
     nIter, total, nChains = Int(sz[1]), Int(sz[2]), Int(sz[3])
     flat = wire["value_flat"]
     index = Dict(n => i for (i, n) in enumerate(wire["parameters"]))
-    is_target(n) = any(t -> n == t || startswith(n, t * "["), targets)
-    keep = [n for n in wire["name_map"]["parameters"] if !is_target(n)]
-    cell(name, i, c) = begin
-        p = index[name]
-        v = flat[i + (p - 1) * nIter + (c - 1) * nIter * total]
-        v === nothing ? NaN : Float64(v)
+    cell(name, i, c) =
+        Float64(something(flat[i + (index[name] - 1) * nIter + (c - 1) * nIter * total], NaN))
+    column(name) = [cell(name, i, c) for i in 1:nIter, c in 1:nChains]
+    remaining = Dict(n => parse_varname(n) for n in wire["name_map"]["parameters"])
+    draw = first_draw(model, Dict(vn => cell(n, 1, 1) for (n, vn) in remaining))
+    dict = Dict{FlexiChains.ParameterOrExtra{<:VarName},Matrix}()
+    for (vn, value) in pairs(draw)
+        leaves, values = leaf_columns(vn, value)
+        found = count(in(keys(remaining)), leaves)
+        found == 0 && continue
+        # A prior draw in place of a fitted value means Turing could not use the samples,
+        # for example because the data makes the parameter longer than it was in the fit.
+        found == length(leaves) && all(zip(leaves, values)) do (name, v)
+            fitted = cell(name, 1, 1)
+            isnan(fitted) || v ≈ fitted
+        end || error("the posterior samples do not fit $(vn) in this model; refit before using them")
+        value isa Union{Real,AbstractArray{<:Real}} || continue
+        columns = column.(leaves)
+        dict[FlexiChains.Parameter(vn)] = value isa Real ? only(columns) :
+            [reshape([col[i, c] for col in columns], size(value)) for i in 1:nIter, c in 1:nChains]
+        foreach(name -> delete!(remaining, name), leaves)
     end
-    base_of(n) = (b = findfirst('[', n); b === nothing ? n : n[1:prevind(n, b)])
-    idx_of(n) = begin
-        b = findfirst('[', n)
-        b === nothing && return Int[]
-        inner = n[nextind(n, b):prevind(n, findlast(']', n))]
-        parse.(Int, split(inner, ','))
+    for (name, vn) in remaining
+        dict[FlexiChains.Parameter(vn)] = column(name)
     end
-    groups = Dict{String,Vector{String}}()
-    for n in keep
-        push!(get!(groups, base_of(n), String[]), n)
+    return FlexiChains.FlexiChain{VarName}(
+        nIter, nChains, dict; structures = fill(draw, nIter, nChains)
+    )
+end
+
+function leaf_columns(vn, value)
+    leaves = collect(Turing.DynamicPPL.varname_and_value_leaves(vn, value))
+    return string.(first.(leaves)), last.(leaves)
+end
+
+# The model's variables at the given leaf values. A prior draw has the same structure but
+# can fail under a diffuse prior. Turing warns that it guesses array sizes from the leaves,
+# which only matters for the values this reads once.
+function first_draw(model, leaves)
+    DP = Turing.DynamicPPL
+    vi = DP.setacc!!(DP.VarInfo(), DP.RawValueAccumulator(false))
+    return Logging.with_logger(Logging.NullLogger()) do
+        strategy = DP.InitFromParams(leaves, DP.InitFromPrior())
+        DP.get_raw_values(last(DP.init!!(model, vi, strategy, DP.UnlinkAll())))
     end
-    dict = Dict{FlexiChains.ParameterOrExtra{<:VarName},Array}()
-    for (base, names) in groups
-        vn = eval(:(Turing.@varname($(Meta.parse(base)))))
-        if length(names) == 1 && isempty(idx_of(names[1]))
-            m = Matrix{Float64}(undef, nIter, nChains)
-            for c in 1:nChains, i in 1:nIter
-                m[i, c] = cell(names[1], i, c)
-            end
-            dict[FlexiChains.Parameter(vn)] = m
-        else
-            idxs = [idx_of(n) for n in names]
-            D = length(idxs[1])
-            dims = ntuple(d -> maximum(ix[d] for ix in idxs), D)
-            m = Matrix{Array{Float64,D}}(undef, nIter, nChains)
-            for c in 1:nChains, i in 1:nIter
-                a = Array{Float64,D}(undef, dims...)
-                for (n, ix) in zip(names, idxs)
-                    a[ix...] = cell(n, i, c)
-                end
-                m[i, c] = a
-            end
-            dict[FlexiChains.Parameter(vn)] = m
-        end
+end
+
+# Drops the variables whose every leaf was given, so a prediction holds only new ones.
+# Turing drops those the chain stores under the same name, which leaves out a vector stored
+# by element.
+function drop_given(chn, given)
+    new = filter(FlexiChains.parameters(chn)) do vn
+        value = first(skipmissing(chn[FlexiChains.Parameter(vn)]))
+        !issubset(first(leaf_columns(vn, value)), given)
     end
-    return FlexiChains.FlexiChain{VarName}(nIter, nChains, dict)
+    return chn[vcat(FlexiChains.Parameter.(new), FlexiChains.extras(chn))]
 end
 
 # JSON has no Inf/NaN; a non-finite value (e.g. 1/sqrt(tau) under a diffuse
@@ -899,7 +912,7 @@ function bugs_single_site_mh(model)
     return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
 end
 
-bugs_varname(name) = eval(:(Turing.@varname($(Meta.parse(name)))))
+parse_varname(name) = eval(:(Turing.@varname($(Meta.parse(name)))))
 
 # One spec block becomes one entry of JuliaBUGS's sampler map, keyed by the
 # block's variables together; gradient blocks must carry their AD backend as a
@@ -908,7 +921,7 @@ function build_bugs_gibbs(sampler, model)
     adtype = build_adtype(get(sampler, "adtype", "forwarddiff"))
     node_types = bugs_node_types(model)
     pairs = map(sampler["blocks"]) do block
-        vars = [bugs_varname(v) for v in block["variables"]]
+        vars = [parse_varname(v) for v in block["variables"]]
         key = length(vars) == 1 ? vars[1] : vars
         algorithm = get(block, "algorithm", "NUTS")
         component = algorithm == "MH" ? bugs_mh_kernel(model, vars, node_types) :
@@ -1510,7 +1523,7 @@ function handle_request(request)
                 model = Base.invokelatest(entry, data)
                 model = Base.invokelatest(condition_on_data, model, data)
                 stage = "load_samples"
-                chn = wire_to_vnchain(JSON.parsefile(request["samples"]), String[])
+                chn = Base.invokelatest(wire_to_vnchain, JSON.parsefile(request["samples"]), model)
                 stage = "observed"
                 Base.invokelatest(observed_turing, model, chn)
             end
@@ -1526,7 +1539,7 @@ function handle_request(request)
                 model = Base.invokelatest(entry, data)
                 model = Base.invokelatest(condition_on_data, model, data)
                 stage = "load_samples"
-                chn = wire_to_vnchain(JSON.parsefile(request["samples"]), String[])
+                chn = Base.invokelatest(wire_to_vnchain, JSON.parsefile(request["samples"]), model)
                 stage = "loglik"
                 pll = Base.invokelatest(Turing.DynamicPPL.pointwise_loglikelihoods, model, chn)
                 isempty(FlexiChains.parameters(pll)) &&
@@ -1543,12 +1556,17 @@ function handle_request(request)
             else
                 model = Base.invokelatest(entry, ModelData(to_namedtuple(request["data"])))
                 stage = "load_samples"
-                rchn = wire_to_vnchain(JSON.parsefile(request["samples"]), request["predict"]["targets"])
+                posterior = JSON.parsefile(request["samples"])
+                targets = request["predict"]["targets"]
+                is_target(n) = any(t -> n == t || startswith(n, t * "["), targets)
+                given = Set(filter!(!is_target, posterior["name_map"]["parameters"]))
+                rchn = Base.invokelatest(wire_to_vnchain, posterior, model)
                 stage = "predict"
                 pp = Base.invokelatest(predict, rng, model, rchn; include_all = false)
+                pp = drop_given(pp, given)
                 isempty(FlexiChains.parameters(pp)) &&
                     error("no variables predicted; check that [predict].targets name unconditioned outcomes")
-                vnchain_to_wire(pp)
+                vnchain_to_wire(pp; keep = !in(given))
             end
         else
             data = backend == "juliabugs" ? bugs_namedtuple(request["data"]) : ModelData(to_namedtuple(request["data"]))
