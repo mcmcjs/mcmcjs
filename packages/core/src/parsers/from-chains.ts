@@ -27,7 +27,10 @@ export function fromChainArrays(input: Record<string, Record<string, number[]>>)
           `fromChainArrays: chain "${chainKey}" variable "${variable}" has ${arr.length} draws, expected ${nDraws}`,
         );
       }
-      for (let d = 0; d < nDraws; d++) flat[c * nDraws + d] = Number(arr[d]);
+      for (let d = 0; d < nDraws; d++) {
+        // JSON has no NaN, so a parsed export carries null instead.
+        flat[c * nDraws + d] = arr[d] == null ? Number.NaN : Number(arr[d]);
+      }
     });
     draws.set(variable, flat);
   }

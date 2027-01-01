@@ -4,7 +4,7 @@ import { geweke } from "../src/geweke";
 const arr = (xs: number[]) => Float64Array.from(xs);
 const ramp = (n: number) => arr(Array.from({ length: n }, (_, i) => i));
 
-// Golden vectors produced by running MCMCVisualizer's computeGeweke (tsx) verbatim.
+// Golden vectors from a reference implementation.
 describe("geweke", () => {
   it("matches the reference z/pValue on a linear ramp (large |z|)", () => {
     const g = geweke(ramp(100));

@@ -19,8 +19,13 @@ export function seriesColor(i: number): string {
 
 const FONT = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** Escape text for element content and double-quoted attributes. */
+export function esc(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 export interface SvgFrameOptions {

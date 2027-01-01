@@ -128,7 +128,7 @@ function toSamples(raw: Raw): Samples {
  * Parses Turing.jl CSV output into `Samples`. Accepts the wide `iteration,chain`
  * layout, the wide `chain_,draw_` export layout, and the headerless long
  * `chain,variable,iteration,value` layout. Non-numeric cells become NaN in place
- * (unlike MCMCVisualizer, which drops them) so the result stays rectangular.
+ * so the result stays rectangular.
  */
 export function parseTuringCsv(text: string): Samples {
   const rows = parseCsvRows(text);
