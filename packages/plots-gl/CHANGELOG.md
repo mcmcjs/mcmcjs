@@ -1,5 +1,15 @@
 # @mcmcjs/plots-gl
 
+## 0.2.20
+
+### Patch Changes
+
+- Updated dependencies [8c8818e]
+- Updated dependencies [dc8cccb]
+- Updated dependencies [a73cb74]
+  - @mcmcjs/core@0.14.4
+  - @mcmcjs/plots@0.8.11
+
 ## 0.2.19
 
 ### Patch Changes

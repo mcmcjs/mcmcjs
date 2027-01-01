@@ -1,5 +1,13 @@
 # @mcmcjs/core
 
+## 0.14.4
+
+### Patch Changes
+
+- 8c8818e: `parseArvizJson` and `fromChainArrays` now read a null draw as NaN. They used to read it as 0.
+- dc8cccb: A Turing fit now warns when the model samples a variable that holds data instead of observing it. The warning is printed by `mcmc run`, `mcmc fit`, `mcmc sbc` and `mcmc show`, and saved as `warnings` in the run record and the JSON output.
+- a73cb74: The `parseTuringCsv` documentation says that non-numeric cells become NaN in place.
+
 ## 0.14.3
 
 ### Patch Changes
