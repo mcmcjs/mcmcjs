@@ -14,15 +14,15 @@ The input can be any of four things, and the backend is detected from it:
 - a model file (`.jl` for Turing or JuliaBUGS, `.stan` for Stan, `.bugs` for a program in BUGS syntax),
 - a spec file (`.toml` / `.json`),
 - a DoodleBUGS graph (`.json`), which is converted first, or
-- a BUGS example folder, as the JuliaBUGS repository keeps them: `model.bugs` beside `data.json`, `inits.json`, and `reference.json`.
+- a BUGS example folder: `model.bugs`, and beside it `data.json`, `inits.json`, and `reference.json` where the example has them.
 
 ```bash
 mcmc run model.jl --data data.csv --seed 42
-mcmc run path/to/BUGSExamples/volume_1/rats
+mcmc run path/to/rats
 ```
 
 An example folder runs with its own data and published initial values, and stores the parameters plus the quantities the example published summaries for.
-Its run store is the nearest `.mcmc` above the current directory, never the folder itself, which may be a read-only artifact.
+Its run store is the nearest `.mcmc` above the current directory, never the folder itself, which may be read-only.
 
 It prints the diagnostics table and verdict, and exits `0` on convergence, `2` if it ran but did not converge, or `1` on error.
 
