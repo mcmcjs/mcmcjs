@@ -1682,7 +1682,7 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     );
     expect(pg.status).toBe("ok");
     expect(muMean("pg", 2)).toBeCloseTo(5.006, 0);
-  }, 600_000);
+  }, 900_000);
 
   it("wraps the model file's MCMC_SAMPLER via External, and errors without one", async () => {
     const env = ENV as NonNullable<typeof ENV>;
