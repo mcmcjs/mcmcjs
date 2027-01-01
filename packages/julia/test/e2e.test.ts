@@ -2863,4 +2863,24 @@ describe.skipIf(!ENV)("driver package", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 300_000);
+
+  // FlexiChains 0.5 (Turing 0.43) has no Symbol(::Extra), so Julia falls back to its text.
+  it("names sampler statistics the same with FlexiChains 0.5", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const code = `include(raw"${join(driverDir(), "load.jl")}")
+using MCMCJSDriver: FlexiChains, VarName, extra_columns
+Base.Symbol(e::FlexiChains.Extra) = Symbol(string(e))
+stats = Dict{FlexiChains.ParameterOrExtra{<:VarName},Matrix}(
+    FlexiChains.Extra(:numerical_error) => zeros(1, 1),
+)
+print(only(extra_columns(FlexiChains.FlexiChain{VarName}(1, 1, stats)))[1])`;
+    const stdout = await createRunner(240_000)(env.command, [
+      ...env.args,
+      "--startup-file=no",
+      `--project=${env.projectDir}`,
+      "-e",
+      code,
+    ]);
+    expect(stdout).toBe("numerical_error");
+  }, 300_000);
 });

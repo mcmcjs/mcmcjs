@@ -101,7 +101,7 @@ function extra_columns(chn)
     cols = Tuple{String,Function}[]
     for e in FlexiChains.extras(chn)
         m = chn[e]
-        name = string(Symbol(e))
+        name = string(FlexiChains.get_name(e))
         if eltype(m) <: Union{Missing,Real}
             push!(cols, (name, (i, c) -> m[i, c]))
         elseif eltype(m) <: AbstractArray && eltype(eltype(m)) <: Union{Missing,Real}
