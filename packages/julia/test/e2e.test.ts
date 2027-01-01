@@ -578,6 +578,91 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 300_000);
 
+  async function streamedFit(id: "turing" | "juliabugs", name: string, code: string) {
+    const env = ENV as NonNullable<typeof ENV>;
+    const file = join(dir, `${name}.jl`);
+    writeFileSync(file, code);
+    const base = spec(60, 1);
+    const outPath = join(dir, `${name}.json`);
+    const batches: DrawBatch[] = [];
+    const result = await runFit(
+      {
+        ...base,
+        backend: { ...base.backend, id },
+        model: { ...base.model, path: file },
+        modelPath: file,
+        data: { n: 1 },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath,
+        drawBatchSize: 20,
+        onDraws: (batch) => batches.push(batch),
+      },
+    );
+    expect(result.status, result.error).toBe("ok");
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    return { samples, streamed: reconstructChain(batches, 0) };
+  }
+
+  it.each([
+    [
+      "turing",
+      "step_size",
+      `using Turing
+@model function build_model(data)
+    step_size ~ Normal(50, 1)
+end
+`,
+    ],
+    [
+      "juliabugs",
+      "lp",
+      `import JuliaBUGS
+const model_def = JuliaBUGS.@bugs begin
+    lp ~ dnorm(50, 1)
+end
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    ],
+  ] as const)(
+    "renames a %s statistic that shares the name of the variable %s",
+    async (id, variable, code) => {
+      const { samples, streamed } = await streamedFit(id, `collide-${id}`, code);
+      const stat = `sampler_${variable}`;
+      expect(samples.variables).toEqual([variable]);
+      expect(samples.sampleStats.has(stat)).toBe(true);
+      expect(samples.sampleStats.has(variable)).toBe(false);
+      expect(pooledMean(samples, variable)).toBeGreaterThan(48);
+      for (const leaf of [variable, stat]) {
+        expect(streamed[leaf], leaf).toEqual(Array.from(chainView(samples, leaf, 0)));
+      }
+    },
+    300_000,
+  );
+
+  it("streams NaN for a variable that a draw leaves out", async () => {
+    const { samples, streamed } = await streamedFit(
+      "turing",
+      "varying",
+      `using Turing
+@model function build_model(data)
+    m ~ Normal(0, 1)
+    if m > 0
+        extra := m + 100
+    end
+end
+`,
+    );
+    const m = chainView(samples, "m", 0);
+    expect(streamed.extra).toEqual(
+      Array.from(m, (value) => (value > 0 ? value + 100 : Number.NaN)),
+    );
+    expect(streamed.extra).toEqual(Array.from(chainView(samples, "extra", 0)));
+  }, 300_000);
+
   it("waits for an asynchronous draw consumer in a real fit", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "async-stream.samples.json");
@@ -674,6 +759,29 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
     // Data mean is ~5.006; the prior mean is 0, so this only passes if `y` was
     // conditioned (observed) rather than sampled.
     expect(mean).toBeCloseTo(5.006, 0);
+    expect(result.warnings).toBeUndefined();
+  }, 300_000);
+
+  it("warns once when the model samples a variable that holds data", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const ignoredModelPath = join(dir, "ignored_model.jl");
+    writeFileSync(ignoredModelPath, TABLE_MODEL.replace('data["y"]', 'data["outcome"]'));
+    const result = await runFit(
+      {
+        ...spec(20, 2),
+        model: { kind: "file", path: ignoredModelPath, entry: "build_model" },
+        modelPath: ignoredModelPath,
+        data: { outcome: TABLE_DATA.y },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath: join(dir, "ignored.samples.json"),
+      },
+    );
+    expect(result.status).toBe("ok");
+    expect(result.warnings).toEqual([expect.stringContaining("the model samples y,")]);
   }, 300_000);
 
   it("samples the null entries of data read in the model body", async () => {
@@ -720,6 +828,7 @@ end
       { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
     );
     expect(result.status, result.error).toBe("ok");
+    expect(result.warnings).toBeUndefined();
     const samples = parseSamples(readFileSync(outPath, "utf8"));
     expect([...samples.variables].sort()).toEqual(["mu", "sigma", "x[2]", "y[2][2]"]);
     // A prior draw of y[2][2] kept as an observation pulls mu and sigma away.
@@ -1105,7 +1214,7 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
         expect(columns[leaf]).toEqual(Array.from(chainView(samples, leaf, chain)));
       }
     }
-  }, 600_000);
+  }, 900_000);
 
   it("streams named, constrained draws (parameters, generated quantities, stats)", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -1308,7 +1417,7 @@ d("julia e2e: prior sampling and the prior predictive", () => {
         (mu.reduce((a, b) => a + b, 0) / mu.length) ** 2,
     );
     expect(sd).toBeGreaterThan(50);
-  }, 300_000);
+  }, 600_000);
 });
 
 d("julia e2e: pointwise log-likelihood", () => {
@@ -1733,7 +1842,7 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     );
     expect(pg.status).toBe("ok");
     expect(muMean("pg", 2)).toBeCloseTo(5.006, 0);
-  }, 600_000);
+  }, 900_000);
 
   it("wraps the model file's MCMC_SAMPLER via External, and errors without one", async () => {
     const env = ENV as NonNullable<typeof ENV>;

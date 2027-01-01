@@ -45,6 +45,22 @@ function spec(): ResolvedSpec {
 const out = (): string => join(mkdtempSync(join(tmpdir(), "mcmcjs-fit-test-")), "out.json");
 
 describe("runFit", () => {
+  it("carries the driver's warnings into the result and the run record", async () => {
+    const outPath = out();
+    const warnings = ["the model samples y"];
+    const spawn: FitRunner = async () => {
+      writeFileSync(outPath, SAMPLES);
+      return { stdout: JSON.stringify({ julia_version: "1.12.6", warnings }), stderr: "", code: 0 };
+    };
+    const result = await runFit(
+      spec(),
+      { command: "/bin/julia", args: [] },
+      { spawn, projectDir: "/proj", outPath },
+    );
+    expect(result.warnings).toEqual(warnings);
+    expect(JSON.parse(readFileSync(`${outPath}.run.json`, "utf8")).warnings).toEqual(warnings);
+  });
+
   it("writes a samples file and run record, and reports ok", async () => {
     const outPath = out();
     let argv: string[] = [];
@@ -137,6 +153,31 @@ describe("runFit", () => {
     expect(request.resume_sha256).toBe("expected-hash");
     expect(request.data_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(request.stream_draws).toBe(true);
+  });
+
+  it("passes model output to onLog without the driver's provenance record", async () => {
+    const outPath = out();
+    const spawn: FitRunner = async (_command, _args, opts) => {
+      opts?.onLog?.("iteration 1", "stdout");
+      opts?.onLog?.('{"loss":2}', "stdout");
+      opts?.onLog?.(PROVENANCE.trim(), "stdout");
+      opts?.onLog?.("a warning", "stderr");
+      writeFileSync(outPath, SAMPLES);
+      return { stdout: PROVENANCE, stderr: "", code: 0 };
+    };
+    const seen: string[] = [];
+    const result = await runFit(
+      spec(),
+      { command: "/bin/julia", args: [] },
+      {
+        spawn,
+        projectDir: "/proj",
+        outPath,
+        onLog: (line, stream) => seen.push(`${stream}: ${line}`),
+      },
+    );
+    expect(result.status).toBe("ok");
+    expect(seen).toEqual(["stdout: iteration 1", 'stdout: {"loss":2}', "stderr: a warning"]);
   });
 
   it("rejects a resume without a trusted checksum", async () => {

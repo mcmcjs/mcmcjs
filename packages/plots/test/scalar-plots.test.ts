@@ -18,7 +18,7 @@ function makeSamples(perVar: Record<string, number[][]>): Samples {
   return { variables, nChains, nDraws, draws, sampleStats: new Map() };
 }
 
-// Golden fixture: 2 chains x 8 draws (vectors verified against MCMCVisualizer).
+// Golden fixture: 2 chains x 8 draws (vectors verified against a reference implementation).
 const fixture = makeSamples({
   x: [
     [0, 1, 2, 3, 4, 5, 6, 7],

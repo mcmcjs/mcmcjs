@@ -52,13 +52,15 @@ end
 # ({"mcmcjs":"progress",...}). The TypeScript side filters these out of the
 # failure protocol's stderr buffer. Info-and-above records pass through to a
 # plain console logger; Debug records (AdvancedHMC step-size search) are dropped.
+# DynamicPPL's ignored-data warnings are collected so the result can carry them.
 struct JSONProgressLogger <: Logging.AbstractLogger
     fallback::Logging.AbstractLogger
     last::Dict{Int,Float64}
     lock::ReentrantLock
+    warnings::Vector{String}
 end
-JSONProgressLogger() =
-    JSONProgressLogger(Logging.ConsoleLogger(stderr, Logging.Info), Dict{Int,Float64}(), ReentrantLock())
+JSONProgressLogger(warnings = String[]) =
+    JSONProgressLogger(Logging.ConsoleLogger(stderr, Logging.Info), Dict{Int,Float64}(), ReentrantLock(), warnings)
 
 Logging.min_enabled_level(::JSONProgressLogger) = Logging.BelowMinLevel
 Logging.shouldlog(::JSONProgressLogger, args...) = true
@@ -86,6 +88,20 @@ function emit_progress(logger::JSONProgressLogger, name, fraction, done)
     end
 end
 
+# DynamicPPL's check that a sampled variable does not overwrite a model input.
+# Absent when a spec pins a version older than 0.42.12.
+const PROVENANCE_EXT = Base.get_extension(Turing.DynamicPPL, :DynamicPPLInputProvenanceExt)
+
+# DynamicPPL warns once per element (`y[1]`, `y[2]`, ...); name the variable once.
+function ignored_data_warning(message)
+    m = match(r"^Variable (.+?) has a value derived", message)
+    m === nothing && return message
+    name = replace(m.captures[1], r"\[.*" => "")
+    return "the model samples $name, so the data values already stored in $name are ignored. " *
+        "To observe them, use the same name for the data and the variable left of ~, " *
+        "or pass the data as a model argument."
+end
+
 function Logging.handle_message(
     logger::JSONProgressLogger, level, message, _module, group, id, file, line; kwargs...
 )
@@ -101,6 +117,11 @@ function Logging.handle_message(
         return
     end
     level >= Logging.Info || return
+    if PROVENANCE_EXT !== nothing && _module === PROVENANCE_EXT
+        warning = ignored_data_warning(string(message))
+        warning in logger.warnings || push!(logger.warnings, warning)
+        return
+    end
     Logging.handle_message(logger.fallback, level, message, _module, group, id, file, line; kwargs...)
 end
 
@@ -239,6 +260,13 @@ has_missing(v) = v === missing || (v isa AbstractVector && any(has_missing, v))
 # it does not see the ones inside ModelData, and the first value stays in the data.
 Turing.DynamicPPL.hasmissing(::Type{ModelData{true}}) = true
 
+# Lets DynamicPPL's ignored-data check see the data inside ModelData. The function is
+# internal, so a pinned version without it gives no warning instead of a failed fit.
+if PROVENANCE_EXT !== nothing && isdefined(PROVENANCE_EXT, :_dualize_input)
+    PROVENANCE_EXT._dualize_input(d::ModelData) =
+        ModelData(map(PROVENANCE_EXT._dualize_input, getfield(d, :nt)))
+end
+
 # JuliaBUGS requires dense arrays with a concrete numeric eltype, but JSON parses
 # them as Vector{Any} (and nested arrays as vectors of vectors). narrow promotes a
 # numeric array to a concrete eltype and stacks equal-sized nested arrays into a
@@ -329,6 +357,11 @@ end
 # prior) becomes null, which the TypeScript parsers read back as NaN.
 wire_value(v) = v === missing || !isfinite(v) ? nothing : Float64(v)
 
+# A model may name a variable after a sampler statistic (`step_size`, or `lp` in
+# JuliaBUGS). The statistic is then written as `sampler_<name>`, so the variable
+# keeps its own name and the two stay separate columns.
+stat_name(name, params) = name in params ? "sampler_$name" : name
+
 # Expand one sampler transition to canonical scalar leaves (theta -> theta[1], ...),
 # the same names the final samples file uses, so streamed batches reconstruct it.
 # Sampler statistics (acceptance rate, tree depth, ...) ride along under the same
@@ -342,8 +375,9 @@ function flatten_draw(transition)
         end
     end
     if hasproperty(transition, :stats)
+        params = Set(first.(out))
         for (name, value) in pairs(transition.stats)
-            value isa Real && push!(out, string(name) => wire_value(value))
+            value isa Real && push!(out, stat_name(string(name), params) => wire_value(value))
         end
     end
     return out
@@ -420,17 +454,19 @@ function draw_streamer(
                 return
             end
             iteration -= warmup
-            leaves = flatten_draw(transition)
-            if isempty(state.names)
-                for (n, _) in leaves
+            for (n, v) in flatten_draw(transition)
+                column = get!(state.buffer, n) do
                     push!(state.names, n)
-                    state.buffer[n] = Union{Float64,Nothing}[]
+                    Vector{Union{Float64,Nothing}}(nothing, state.filled)
                 end
-            end
-            for (n, v) in leaves
-                push!(get!(state.buffer, n, Union{Float64,Nothing}[]), v)
+                push!(column, v)
             end
             state.filled += 1
+            # A draw can leave out a variable (a branch not taken, a shorter
+            # array). null holds its place, as it does in the samples file.
+            for column in values(state.buffer)
+                length(column) < state.filled && push!(column, nothing)
+            end
             if state.filled >= batch_size || iteration >= draws_per_chain
                 info = checkpoint === nothing ? nothing : checkpoint(_rng, _state, c, iteration, state.seq)
                 emit(state, c, iteration, info)
@@ -473,14 +509,14 @@ end
 function build_and_sample(
     entry, data, sampler, draws, chains, rng;
     callback = nothing, extra = (;), parallel = "serial", resume = nothing,
-    chain_selection = nothing, visible_warmup = 0, total_warmup = 0,
+    chain_selection = nothing, visible_warmup = 0, total_warmup = 0, warnings = String[],
 )
     model = condition_on_data(entry(data), data)
     kw = callback === nothing ? extra : merge(extra, (; callback))
     ensemble = parallel == "threads" ? MCMCThreads() :
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
-    return Logging.with_logger(JSONProgressLogger()) do
+    return Logging.with_logger(JSONProgressLogger(warnings)) do
         if chain_selection !== nothing
             seeds = rand(rng, UInt, chain_selection["count"])
             Random.seed!(rng, seeds[chain_selection["index"] + 1])
@@ -500,6 +536,8 @@ function build_and_sample(
                 kw...,
             )
         elseif get(resume, "phase", nothing) == "warmup"
+            # `sample` checks the model, `mcmcsample` does not.
+            Turing.DynamicPPL.check_model(model)
             Turing.AbstractMCMC.mcmcsample(
                 resume["rng"], model, sampler, draws + visible_warmup;
                 chain_type = FlexiChains.VNChain, initial_state = resume["state"],
@@ -569,7 +607,7 @@ function vnchain_to_wire(chn; keep = nothing, drop_initial = 0)
     nParams = length(kept)
 
     extras = extra_columns(chn)
-    enames = first.(extras)
+    enames = stat_name.(first.(extras), Ref(Set(pnames)))
     total = nParams + length(extras)
 
     flat = Vector{Union{Float64,Nothing}}(undef, nIter * total * nChains)
@@ -1405,6 +1443,7 @@ function handle_request(request)
     mode = get(request, "mode", "fit")
     backend = get(get(request, "backend", Dict()), "id", "turing")
     stage = "compile"
+    warnings = String[]
     try
         checkpointing = haskey(request, "checkpoint_dir") || haskey(request, "resume_from")
         chain_selection = get(request, "chain_selection", nothing)
@@ -1592,7 +1631,7 @@ function handle_request(request)
                 chn = Base.invokelatest(
                     build_and_sample, entry, data, sampler, draws, chains, rng;
                     callback = cb, extra, parallel, resume = resumed, chain_selection,
-                    visible_warmup, total_warmup = warmup,
+                    visible_warmup, total_warmup = warmup, warnings,
                 )
                 vnchain_to_wire(chn; drop_initial = visible_warmup)
             end
@@ -1605,7 +1644,7 @@ function handle_request(request)
         end
         mv(tmp, out; force = true)
 
-        return Dict("ok" => true, "provenance" => provenance())
+        return Dict("ok" => true, "provenance" => merge(provenance(), Dict("warnings" => warnings)))
     catch err
         return Dict("ok" => false, "error" => sprint(showerror, err), "stage" => stage)
     end

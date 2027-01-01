@@ -21,6 +21,7 @@ import {
 } from "@mcmcjs/julia";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { formatWarnings } from "./fit";
 import { installRunner } from "./julia";
 import { parseIntOption } from "./options";
 import { buildRunConfig, type RunCliOptions } from "./run";
@@ -268,6 +269,7 @@ export function registerSbc(program: Command, ctx: EngineContext): void {
         const predictive = parseSamples(readFileSync(yrepPath, "utf8"));
         const perParameter = new Map<string, number[]>();
         let nPossible = 0;
+        const warnings = new Set<string>();
 
         for (let i = 0; i < opts.simulations; i++) {
           const fitSpec: ResolvedSpec = {
@@ -286,6 +288,7 @@ export function registerSbc(program: Command, ctx: EngineContext): void {
           if (fit.status !== "ok") {
             throw new Error(`simulation ${i + 1}/${opts.simulations} failed to fit: ${fit.error}`);
           }
+          for (const warning of fit.warnings ?? []) warnings.add(warning);
           const posterior = parseSamples(readFileSync(outPath, "utf8"));
           const ranks = ranksFor(priorSamples, posterior, i, opts.rankDraws);
           if (ranks.size === 0) {
@@ -306,8 +309,11 @@ export function registerSbc(program: Command, ctx: EngineContext): void {
           simulations: opts.simulations,
         });
         process.stdout.write(
-          opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatSbcHuman(report),
+          opts.json
+            ? `${JSON.stringify({ ...report, ...(warnings.size ? { warnings: [...warnings] } : {}) }, null, 2)}\n`
+            : formatSbcHuman(report),
         );
+        process.stderr.write(formatWarnings([...warnings]));
         process.exitCode = report.calibrated ? 0 : 2;
       } finally {
         rmSync(tmp, { recursive: true, force: true });

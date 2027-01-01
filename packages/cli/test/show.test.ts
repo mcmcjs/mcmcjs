@@ -69,6 +69,11 @@ describe("formatRunDetail", () => {
     expect(text).not.toContain(join(runPath, "run.json"));
   });
 
+  it("shows the warnings the fit recorded", () => {
+    const warned = { ...record, warnings: ["the model samples y"] };
+    expect(formatRunDetail(entry, dir, warned)).toContain("the model samples y");
+  });
+
   it("renders a failed run with its error", () => {
     const failed: LedgerEntry = {
       ...entry,
