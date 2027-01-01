@@ -578,6 +578,91 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 300_000);
 
+  async function streamedFit(id: "turing" | "juliabugs", name: string, code: string) {
+    const env = ENV as NonNullable<typeof ENV>;
+    const file = join(dir, `${name}.jl`);
+    writeFileSync(file, code);
+    const base = spec(60, 1);
+    const outPath = join(dir, `${name}.json`);
+    const batches: DrawBatch[] = [];
+    const result = await runFit(
+      {
+        ...base,
+        backend: { ...base.backend, id },
+        model: { ...base.model, path: file },
+        modelPath: file,
+        data: { n: 1 },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath,
+        drawBatchSize: 20,
+        onDraws: (batch) => batches.push(batch),
+      },
+    );
+    expect(result.status, result.error).toBe("ok");
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    return { samples, streamed: reconstructChain(batches, 0) };
+  }
+
+  it.each([
+    [
+      "turing",
+      "step_size",
+      `using Turing
+@model function build_model(data)
+    step_size ~ Normal(50, 1)
+end
+`,
+    ],
+    [
+      "juliabugs",
+      "lp",
+      `import JuliaBUGS
+const model_def = JuliaBUGS.@bugs begin
+    lp ~ dnorm(50, 1)
+end
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    ],
+  ] as const)(
+    "renames a %s statistic that shares the name of the variable %s",
+    async (id, variable, code) => {
+      const { samples, streamed } = await streamedFit(id, `collide-${id}`, code);
+      const stat = `sampler_${variable}`;
+      expect(samples.variables).toEqual([variable]);
+      expect(samples.sampleStats.has(stat)).toBe(true);
+      expect(samples.sampleStats.has(variable)).toBe(false);
+      expect(pooledMean(samples, variable)).toBeGreaterThan(48);
+      for (const leaf of [variable, stat]) {
+        expect(streamed[leaf], leaf).toEqual(Array.from(chainView(samples, leaf, 0)));
+      }
+    },
+    300_000,
+  );
+
+  it("streams NaN for a variable that a draw leaves out", async () => {
+    const { samples, streamed } = await streamedFit(
+      "turing",
+      "varying",
+      `using Turing
+@model function build_model(data)
+    m ~ Normal(0, 1)
+    if m > 0
+        extra := m + 100
+    end
+end
+`,
+    );
+    const m = chainView(samples, "m", 0);
+    expect(streamed.extra).toEqual(
+      Array.from(m, (value) => (value > 0 ? value + 100 : Number.NaN)),
+    );
+    expect(streamed.extra).toEqual(Array.from(chainView(samples, "extra", 0)));
+  }, 300_000);
+
   it("waits for an asynchronous draw consumer in a real fit", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "async-stream.samples.json");

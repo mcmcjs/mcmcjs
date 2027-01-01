@@ -170,6 +170,12 @@ export function finalizeOkFit(
   };
 }
 
+/** Whether a stdout line is the driver's own provenance record, not model output. */
+function isProvenance(line: string): boolean {
+  const record = line.startsWith("{") ? lastJsonLine(line) : undefined;
+  return record !== undefined && "julia_version" in record && "manifest_sha256" in record;
+}
+
 /** Runs one inference for a resolved spec on a resolved runtime invocation. */
 export async function runFit(
   spec: ResolvedSpec,
@@ -206,6 +212,7 @@ export async function runFit(
     throw new Error("checkpointScopeSha256 is required for checkpoints");
   }
 
+  const { onLog } = io;
   const ownTmp = io.tmpDir === undefined;
   const tmp = io.tmpDir ?? makeRequestDir("fit");
   const requestPath = join(tmp, "request.json");
@@ -241,7 +248,7 @@ export async function runFit(
       onProgress: io.onProgress,
       onDraws: io.onDraws,
       onWarmupCheckpoint: io.onWarmupCheckpoint,
-      onLog: io.onLog,
+      onLog: onLog && ((line, stream) => void (isProvenance(line) || onLog(line, stream))),
       signal: io.signal,
     }));
   } finally {

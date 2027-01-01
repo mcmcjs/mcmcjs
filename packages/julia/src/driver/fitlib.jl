@@ -348,6 +348,11 @@ end
 # prior) becomes null, which the TypeScript parsers read back as NaN.
 wire_value(v) = v === missing || !isfinite(v) ? nothing : Float64(v)
 
+# A model may name a variable after a sampler statistic (`step_size`, or `lp` in
+# JuliaBUGS). The statistic is then written as `sampler_<name>`, so the variable
+# keeps its own name and the two stay separate columns.
+stat_name(name, params) = name in params ? "sampler_$name" : name
+
 # Expand one sampler transition to canonical scalar leaves (theta -> theta[1], ...),
 # the same names the final samples file uses, so streamed batches reconstruct it.
 # Sampler statistics (acceptance rate, tree depth, ...) ride along under the same
@@ -361,8 +366,9 @@ function flatten_draw(transition)
         end
     end
     if hasproperty(transition, :stats)
+        params = Set(first.(out))
         for (name, value) in pairs(transition.stats)
-            value isa Real && push!(out, string(name) => wire_value(value))
+            value isa Real && push!(out, stat_name(string(name), params) => wire_value(value))
         end
     end
     return out
@@ -439,17 +445,19 @@ function draw_streamer(
                 return
             end
             iteration -= warmup
-            leaves = flatten_draw(transition)
-            if isempty(state.names)
-                for (n, _) in leaves
+            for (n, v) in flatten_draw(transition)
+                column = get!(state.buffer, n) do
                     push!(state.names, n)
-                    state.buffer[n] = Union{Float64,Nothing}[]
+                    Vector{Union{Float64,Nothing}}(nothing, state.filled)
                 end
-            end
-            for (n, v) in leaves
-                push!(get!(state.buffer, n, Union{Float64,Nothing}[]), v)
+                push!(column, v)
             end
             state.filled += 1
+            # A draw can leave out a variable (a branch not taken, a shorter
+            # array). null holds its place, as it does in the samples file.
+            for column in values(state.buffer)
+                length(column) < state.filled && push!(column, nothing)
+            end
             if state.filled >= batch_size || iteration >= draws_per_chain
                 info = checkpoint === nothing ? nothing : checkpoint(_rng, _state, c, iteration, state.seq)
                 emit(state, c, iteration, info)
@@ -581,7 +589,7 @@ function vnchain_to_wire(chn; keep = nothing, drop_initial = 0)
     nParams = length(kept)
 
     extras = extra_columns(chn)
-    enames = first.(extras)
+    enames = stat_name.(first.(extras), Ref(Set(pnames)))
     total = nParams + length(extras)
 
     flat = Vector{Union{Float64,Nothing}}(undef, nIter * total * nChains)
