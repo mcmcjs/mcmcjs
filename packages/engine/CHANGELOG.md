@@ -1,5 +1,12 @@
 # @mcmcjs/engine
 
+## 0.7.4
+
+### Patch Changes
+
+- d15e7bb: `createFitRunner` now passes stdout lines to `onLog`. A character that arrives split across two chunks of output stays whole.
+- dc8cccb: A Turing fit now warns when the model samples a variable that holds data instead of observing it. The warning is printed by `mcmc run`, `mcmc fit`, `mcmc sbc` and `mcmc show`, and saved as `warnings` in the run record and the JSON output.
+
 ## 0.7.3
 
 ### Patch Changes
