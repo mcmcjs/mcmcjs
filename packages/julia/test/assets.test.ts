@@ -1,17 +1,16 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { driverDir, driverPath, pinnedEnvDir, workerPath } from "../src/runner-common";
 
 const SRC = join(__dirname, "..", "src");
 
+const files = (cwd: string) => globSync("**/*.{jl,toml}", { cwd }).sort();
+
 describe("driverDir", () => {
   it("materializes every asset where Julia can include it", () => {
-    const dir = driverDir();
     expect(existsSync(driverPath())).toBe(true);
     expect(existsSync(workerPath())).toBe(true);
-    // driver.jl and worker.jl include fitlib.jl through @__DIR__.
-    expect(existsSync(join(dir, "fitlib.jl"))).toBe(true);
     expect(existsSync(join(pinnedEnvDir(), "Manifest.toml"))).toBe(true);
   });
 
@@ -20,15 +19,19 @@ describe("driverDir", () => {
     expect(driverDir()).toMatch(/[0-9a-f]{16}$/);
   });
 
-  it.each([
-    ["driver.jl", "driver/driver.jl"],
-    ["worker.jl", "driver/worker.jl"],
-    ["fitlib.jl", "driver/fitlib.jl"],
-    ["julia-env/Project.toml", "julia-env/Project.toml"],
-    ["julia-env/Manifest.toml", "julia-env/Manifest.toml"],
-  ])("writes %s with the same bytes as its source", (name, source) => {
-    expect(readFileSync(join(driverDir(), name), "utf8")).toBe(
-      readFileSync(join(SRC, source), "utf8"),
-    );
+  // A Julia file that assets.ts does not import is missing from the npm package.
+  it("writes every Julia source file with the same bytes", () => {
+    const sources = new Map([
+      ...files(join(SRC, "driver")).map((f) => [f, join(SRC, "driver", f)] as const),
+      ...files(join(SRC, "julia-env")).map(
+        (f) => [join("julia-env", f), join(SRC, "julia-env", f)] as const,
+      ),
+    ]);
+    expect(files(driverDir())).toEqual([...sources.keys()].sort());
+    for (const [name, source] of sources) {
+      expect(readFileSync(join(driverDir(), name), "utf8"), name).toBe(
+        readFileSync(source, "utf8"),
+      );
+    }
   });
 });
