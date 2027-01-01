@@ -2752,4 +2752,33 @@ print(only(extra_columns(FlexiChains.FlexiChain{VarName}(1, 1, stats)))[1])`;
     ]);
     expect(stdout).toBe("numerical_error");
   }, 300_000);
+
+  it("names the mismatch when a checkpoint holds a type this fit does not have", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const dir = mkdtempSync(join(tmpdir(), "mcmcjs-e2e-"));
+    const julia = (code: string) =>
+      createRunner(240_000)(env.command, [
+        ...env.args,
+        "--startup-file=no",
+        `--project=${env.projectDir}`,
+        "-e",
+        `include(raw"${join(driverDir(), "load.jl")}")\nusing MCMCJSDriver: checkpoint_writer, read_checkpoint\n${code}`,
+      ]);
+    try {
+      const sha256 = await julia(`struct OtherState end
+write_checkpoint = checkpoint_writer(raw"${dir}", Dict("manifest_sha256" => "other"))
+print(write_checkpoint(nothing, OtherState(), 0, 1, 0)["sha256"])`);
+      const message = await julia(`request = Dict(
+    "resume_from" => raw"${join(dir, "chain-0-iteration-1.bin")}", "resume_sha256" => "${sha256}",
+)
+try
+    read_checkpoint(request, Dict("manifest_sha256" => "this"))
+catch err
+    print(sprint(showerror, err))
+end`);
+      expect(message).toBe("checkpoint manifest_sha256 does not match this fit");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 600_000);
 });
