@@ -220,9 +220,10 @@ end
 # index (`data["y"]` / `data[:y]`), with `haskey`/`keys` supported, so models
 # written in either idiom run unchanged. The underlying NamedTuple is reached
 # via getfield to avoid colliding with a data variable also named `nt`.
-struct ModelData
+struct ModelData{HasMissing}
     nt::NamedTuple
 end
+ModelData(nt::NamedTuple) = ModelData{any(has_missing, values(nt))}(nt)
 Base.getproperty(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
 Base.getindex(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
 Base.getindex(d::ModelData, k::AbstractString) = getproperty(getfield(d, :nt), Symbol(k))
@@ -230,6 +231,13 @@ Base.haskey(d::ModelData, k::Symbol) = haskey(getfield(d, :nt), k)
 Base.haskey(d::ModelData, k::AbstractString) = haskey(getfield(d, :nt), Symbol(k))
 Base.keys(d::ModelData) = keys(getfield(d, :nt))
 Base.propertynames(d::ModelData) = propertynames(getfield(d, :nt))
+
+has_missing(v) = v === missing || (v isa AbstractVector && any(has_missing, v))
+
+# Turing writes the value it samples for a missing entry into the array itself, so it
+# copies an argument with missing entries before each evaluation. Without this method
+# it does not see the ones inside ModelData, and the first value stays in the data.
+Turing.DynamicPPL.hasmissing(::Type{ModelData{true}}) = true
 
 # JuliaBUGS requires dense arrays with a concrete numeric eltype, but JSON parses
 # them as Vector{Any} (and nested arrays as vectors of vectors). narrow promotes a
@@ -439,14 +447,23 @@ end
 # Do not probe the model to find latent columns (e.g. via VarInfo): evaluating a
 # dict-reading model assigns prior draws into the array the data is read from,
 # corrupting it before we condition. Predictor columns carry no `~`, so conditioning
-# on them is a harmless no-op.
+# on them is a harmless no-op. A missing entry is left out, so Turing samples it.
 function condition_on_data(model, data)
     nt = data isa ModelData ? getfield(data, :nt) : data
     nt isa NamedTuple || return model
     argnames = keys(model.args)
-    pairs = [k => getproperty(nt, k) for k in keys(nt) if Base.isidentifier(string(k)) && !(k in argnames)]
-    isempty(pairs) && return model
-    return Turing.DynamicPPL.condition(model, (; pairs...))
+    observed = Turing.DynamicPPL.VarNamedTuple()
+    for (k, v) in pairs(nt)
+        Base.isidentifier(string(k)) && !(k in argnames) || continue
+        name = VarName{k}()
+        entries = has_missing(v) ? Turing.DynamicPPL.varname_and_value_leaves(name, v) : ((name, v),)
+        for (vn, x) in entries
+            x === missing && continue
+            observed = Turing.DynamicPPL.templated_setindex!!(observed, x, vn, v)
+        end
+    end
+    isempty(observed) && return model
+    return Turing.DynamicPPL.condition(model, observed)
 end
 
 # Build the model and sample in one call so both run in the latest world age:
