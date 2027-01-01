@@ -142,7 +142,7 @@ export function registerFit(program: Command, ctx: EngineContext): void {
     )
     .option(
       "--package-versions <name=list>",
-      "run the spec across these versions of one managed package (e.g. Turing=0.44,0.45)",
+      "run the spec across these versions of one managed package (e.g. Turing=0.45,0.46)",
     )
     .option("--keep-going", "with --versions/--package-versions, continue after a failure")
     .option(
