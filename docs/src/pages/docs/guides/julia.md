@@ -73,7 +73,7 @@ mcmc run model.jl --julia-version 1.11
 
 ```bash
 mcmc fit model.toml --versions 1.11,1.12 -o out/
-mcmc fit model.toml --package-versions Turing=0.44,0.45 -o out/
+mcmc fit model.toml --package-versions Turing=0.45,0.46 -o out/
 ```
 
 See [Run inference](/docs/guides/run/) for the matrix flags.

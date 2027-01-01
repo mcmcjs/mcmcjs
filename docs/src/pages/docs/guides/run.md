@@ -97,7 +97,7 @@ mcmc fit model.toml -o samples.json
 | `-o, --out <path>` | samples output file, or a directory when `--versions` is used |
 | `--julia-version <channel>` | Julia version/channel to run, overriding the spec |
 | `--versions <list>` | run the spec across several Julia versions (comma-separated) |
-| `--package-versions <name=list>` | run across versions of one managed package (e.g. `Turing=0.44,0.45`) |
+| `--package-versions <name=list>` | run across versions of one managed package (e.g. `Turing=0.45,0.46`) |
 | `--keep-going` | with a matrix, continue after a failure |
 | `--daemon` | fit through a persistent Julia worker |
 | `--verbose` | show raw install/precompile output |
@@ -114,5 +114,5 @@ Point `-o` at a directory; each cell writes its own samples file there.
 
 ```bash
 mcmc fit model.toml --versions 1.11,1.12 -o out/
-mcmc fit model.toml --package-versions Turing=0.44,0.45 -o out/
+mcmc fit model.toml --package-versions Turing=0.45,0.46 -o out/
 ```
