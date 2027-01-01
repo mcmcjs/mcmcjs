@@ -1,5 +1,12 @@
 # doodleppl
 
+## 0.13.1
+
+### Patch Changes
+
+- Updated dependencies [cfc5791]
+  - @mcmcjs/doodleppl@0.9.2
+
 ## 0.13.0
 
 ### Minor Changes

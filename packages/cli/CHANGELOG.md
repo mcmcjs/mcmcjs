@@ -1,5 +1,15 @@
 # mcmcjs
 
+## 0.36.21
+
+### Patch Changes
+
+- cfc5791: `mcmc fit --help` showed Turing 0.44 as an example for `--package-versions`, where the fit fails with a `MethodError`.
+- Updated dependencies [b39af90]
+- Updated dependencies [cfc5791]
+  - @mcmcjs/julia@0.23.13
+  - @mcmcjs/doodleppl@0.9.2
+
 ## 0.36.20
 
 ### Patch Changes
