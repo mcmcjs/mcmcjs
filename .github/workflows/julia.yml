@@ -57,4 +57,4 @@ jobs:
         env:
           MCMC_E2E: "1"
           TESTS: ${{ matrix.tests }}
-        run: pnpm exec vitest run packages/julia/test/e2e.test.ts --reporter=verbose -t "$TESTS"
+        run: pnpm exec vitest run packages/julia/test/e2e.test.ts --reporter=verbose --sequence.concurrent --maxConcurrency=2 -t "$TESTS"
