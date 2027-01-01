@@ -8,6 +8,7 @@
  * the flags are set. Window-level listeners are tracked and removed on `dispose()`.
  */
 import type uPlot from "uplot";
+import { esc } from "../svg";
 
 /** Flags controlling which interaction plugins `mountPlot` wires up. */
 /** An extra modebar button: an inline SVG icon, a tooltip, and a click handler. */
@@ -441,14 +442,14 @@ function tooltipPlugin(t: ChartTheme, ctx: InteractionContext): uPlot.Plugin {
           tip.style.display = "none";
           return;
         }
-        let html = `<div style="color:${t.tooltipMuted};font-size:10px;margin-bottom:4px">${ctx.xLabel}: ${fmt(xVal)}</div><div style="border-top:1px solid ${t.tooltipSep};padding-top:3px">`;
+        let html = `<div style="color:${t.tooltipMuted};font-size:10px;margin-bottom:4px">${esc(ctx.xLabel)}: ${fmt(xVal)}</div><div style="border-top:1px solid ${t.tooltipSep};padding-top:3px">`;
         for (let si = 0; si < ctx.series.length; si++) {
           const info = ctx.series[si];
           if (!info) continue;
           const yArr = u.data[si + 1] as ArrayLike<number | null> | undefined;
           const val = yArr?.[idx];
           if (val == null) continue;
-          html += `<div style="display:flex;align-items:center;gap:6px;margin-top:2px"><span style="display:inline-block;width:8px;height:8px;background:${info.color};border-radius:50%;flex-shrink:0"></span><span style="color:${t.tooltipMuted}">${info.label}</span><strong style="margin-left:auto;padding-left:8px">${fmt(val)}</strong></div>`;
+          html += `<div style="display:flex;align-items:center;gap:6px;margin-top:2px"><span style="display:inline-block;width:8px;height:8px;background:${info.color};border-radius:50%;flex-shrink:0"></span><span style="color:${t.tooltipMuted}">${esc(info.label)}</span><strong style="margin-left:auto;padding-left:8px">${fmt(val)}</strong></div>`;
         }
         html += `</div>`;
         tip.innerHTML = html;
