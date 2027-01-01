@@ -301,8 +301,9 @@ bugs_namedtuple(data) =
 # Rebuild a posterior VNChain from our samples wire so it can feed Turing's predict and
 # pointwise log-likelihoods. The wire has one column per scalar leaf, but Turing looks a
 # parameter up under the name the model samples it by: theta for a whole vector, theta[2]
-# or y[2][1] for one element. Running the model at the first draw gives those names. Columns
-# it does not cover keep their leaf name, and its structure lets Turing assemble them.
+# or y[2][1] for one element. Running the model at the first draw gives those names, and the
+# integer types the wire lost. Columns it does not cover keep their leaf name and stay Float64,
+# and its structure lets Turing assemble them.
 function wire_to_vnchain(wire, model)
     sz = wire["size"]
     nIter, total, nChains = Int(sz[1]), Int(sz[2]), Int(sz[3])
@@ -325,7 +326,7 @@ function wire_to_vnchain(wire, model)
             isnan(fitted) || v ≈ fitted
         end || error("the posterior samples do not fit $(vn) in this model; refit before using them")
         value isa Union{Real,AbstractArray{<:Real}} || continue
-        columns = column.(leaves)
+        columns = [as_integer.(eltype(value), column(name)) for name in leaves]
         dict[FlexiChains.Parameter(vn)] = value isa Real ? only(columns) :
             [reshape([col[i, c] for col in columns], size(value)) for i in 1:nIter, c in 1:nChains]
         foreach(name -> delete!(remaining, name), leaves)
@@ -343,6 +344,21 @@ function leaf_columns(vn, value)
     return string.(first.(leaves)), last.(leaves)
 end
 
+# The wire stores every value as Float64, which a model cannot use as an index (`m[z[i]]`).
+# The distribution says whether the sampler drew integers. A value its type cannot hold is
+# kept as it is, such as the NaN of a draw without the variable.
+struct InitWithIntegers{S} <: Turing.DynamicPPL.AbstractInitStrategy
+    strategy::S
+end
+function Turing.DynamicPPL.init(rng::Random.AbstractRNG, vn::VarName, dist::Distribution, init::InitWithIntegers)
+    DP = Turing.DynamicPPL
+    drawn = DP.init(rng, vn, dist, init.strategy)
+    eltype(dist) <: Integer || return drawn
+    return DP.TransformedValue(as_integer.(eltype(dist), DP.get_internal_value(drawn)), DP.NoTransform())
+end
+
+as_integer(T, v) = T <: Integer && isinteger(v) && typemin(T) <= v <= typemax(T) ? T(v) : v
+
 # The model's variables at the given leaf values. A prior draw has the same structure but
 # can fail under a diffuse prior. Turing warns that it guesses array sizes from the leaves,
 # which only matters for the values this reads once.
@@ -350,7 +366,7 @@ function first_draw(model, leaves)
     DP = Turing.DynamicPPL
     vi = DP.setacc!!(DP.VarInfo(), DP.RawValueAccumulator(false))
     return Logging.with_logger(Logging.NullLogger()) do
-        strategy = DP.InitFromParams(leaves, DP.InitFromPrior())
+        strategy = InitWithIntegers(DP.InitFromParams(leaves, DP.InitFromPrior()))
         DP.get_raw_values(last(DP.init!!(model, vi, strategy, DP.UnlinkAll())))
     end
 end
@@ -1195,9 +1211,8 @@ function observed_turing(model, posterior)
     DP = Turing.DynamicPPL
     reference = nothing
     for chain in FlexiChains.chain_indices(posterior), iter in FlexiChains.iter_indices(posterior)
-        params = FlexiChains.parameters_at(posterior; iter, chain)
         vi = DP.setacc!!(DP.VarInfo(), ObservedSites(Pair{String,Any}[]))
-        _, vi = DP.init!!(model, vi, DP.InitFromParams(params, nothing), DP.UnlinkAll())
+        _, vi = DP.init!!(model, vi, DP.InitFromParams(posterior, iter, chain, nothing), DP.UnlinkAll())
         terms = observed_terms(DP.getacc(vi, Val(:ObservedSites)).values)
         if reference === nothing
             reference = terms
