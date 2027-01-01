@@ -2487,13 +2487,16 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
       body: string,
       data: Record<string, unknown>,
       initial_params?: Record<string, number | number[]>,
+      blocks?: string[],
     ) => {
       const path = join(dir, `${name}.jl`);
+      const outPath = join(dir, `${name}.samples.json`);
       writeFileSync(path, program(body));
       const parallel = "threads";
       const sampler = {
         ...nuts({ draws: 100, warmup: 100, initial_params, parallel }),
-        algorithm: "MH",
+        algorithm: blocks ? "Gibbs" : "MH",
+        blocks: blocks?.map((v) => ({ variables: [v], algorithm: "MH", adapt_delta: 0.8 })),
       };
       const result = await runFit(
         {
@@ -2506,11 +2509,11 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
         {
           spawn: createFitRunner(),
           projectDir: env.projectDir,
-          outPath: join(dir, `${name}.samples.json`),
+          outPath,
         },
       );
       expect(result.status, result.error).toBe("ok");
-      return result.warnings;
+      return { ...result, samples: parseSamples(readFileSync(outPath, "utf8")) };
     };
 
     const chain = `    z[1] ~ dbern(0.5)
@@ -2521,16 +2524,35 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
         y[i] ~ dnorm(z[i], 1)
     end`;
     const y = Array.from({ length: 40 }, (_, i) => (i % 8 < 4 ? 0 : 1));
-    expect(await fit("state_chain", chain, { N: 40, y })).toBeUndefined();
+    expect((await fit("state_chain", chain, { N: 40, y })).warnings).toBeUndefined();
 
-    // n starts at 3, where the k are cheap to draw together, and settles near 40.
-    const growing = `    n ~ dpois(40)
-    for i in 1:3
+    // n starts at 3, where the k are cheap to draw together, and settles near 100.
+    const growing = `    n ~ dpois(100)
+    for i in 1:2
         k[i] ~ dbin(0.5, n)
     end
-    y ~ dnorm(k[1] + k[2] + k[3], 1)`;
-    const warnings = await fit("growing_range", growing, { y: 60 }, { n: 3, k: [1, 1, 1] });
+    y ~ dnorm(k[1] + k[2], 1)`;
+    const inits = { n: 3, k: [1, 1] };
+    const { warnings } = await fit("growing_range", growing, { y: 100 }, inits);
     expect(warnings?.join()).toMatch(/some were drawn in groups/);
+    // A block the spec writes is drawn whole.
+    const block = await fit("growing_block", growing, { y: 100 }, inits, ["n", "k"]);
+    expect(block.warnings).toBeUndefined();
+
+    // v is drawn before u, and its probability needs w even though x waits for u.
+    const between = `    u ~ dbern(0.5)
+    x ~ dnorm(u, 1)
+    w ~ dbern(0.5)
+    d = x + 6 * w - 3
+    v ~ dbern(logistic(d))
+    y ~ dnorm(v, 1)`;
+    const { samples } = await fit("value_between", between, { y: 0.5 });
+    let agree = 0;
+    for (let chain = 0; chain < 2; chain++) {
+      const v = chainView(samples, "v", chain);
+      agree += [...chainView(samples, "w", chain)].filter((w, i) => w === v[i]).length;
+    }
+    expect(agree / 200).toBeGreaterThan(0.8);
   }, 900_000);
 
   it("rejects a Gibbs map that does not cover every parameter", async () => {

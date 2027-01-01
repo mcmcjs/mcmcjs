@@ -179,7 +179,7 @@ function handle_request(request)
                         prepare_bugs_model, model, sampler_conf,
                         get(request["model"], "evaluation_mode", nothing),
                     )
-                    sampler = Base.invokelatest(build_bugs_sampler, sampler_conf, model, warnings)
+                    sampler = Base.invokelatest(build_bugs_sampler, sampler_conf, model)
                     warmup = Int(get(sampler_conf, "warmup", 1000))
                     threads = parallel == "threads"
                     identity = checkpointing ? checkpoint_identity(request) : nothing

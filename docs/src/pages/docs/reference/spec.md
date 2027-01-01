@@ -109,6 +109,7 @@ Such variables have to be a block of their own; mixing them with continuous ones
 When several blocks hold only such variables, they are drawn together as one block, because states that must agree can only change together.
 `algorithm = "MH"` is the shorthand: one exact draw of all the finite discrete parameters together, then one block per remaining parameter, with an adaptive random walk on the continuous ones and a lattice walk on unbounded counts, which is how a model with a `dpois` latent is fitted at all since marginalization can only sum out a finite support.
 When the finite discrete parameters are too strongly connected to draw together, `MH` draws them in groups, `Gibbs` keeps your blocks, and the run carries a warning.
+A block that you write is never split, and a fit whose block has more than about a million combinations of values stops with an error.
 A run also carries a warning when a count or continuous parameter had the same value in every draw.
 Two things to expect from a juliabugs Gibbs: JuliaBUGS disables step-size adaptation inside a gradient block, so a `NUTS` block mixes far more slowly than a plain `NUTS` fit and wants many more draws; and both `MH` and `Gibbs` start from the model's own values, so a model whose defaults are impossible under the data (an unobserved count below its observed successes, say) needs `initial_params`, and says so instead of running.
 

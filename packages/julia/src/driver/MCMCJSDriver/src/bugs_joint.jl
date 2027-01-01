@@ -2,21 +2,24 @@
 
 # Two discrete states that must agree can only change together, so updating them in
 # separate blocks leaves every chain on its starting values, which R-hat cannot see.
-# This `Gibbs` component draws its parameters together, and in halves while that is too
-# costly. The cost never depends on the values being drawn, which keeps the draw exact.
+# This `Gibbs` component draws its parameters together. Where that is too costly it draws
+# the spec's own blocks in turn, or halves when the spec wrote none, and a block the spec
+# wrote is never split. The cost never depends on the values being drawn, which keeps the
+# draw exact.
 struct JointDraw <: JuliaBUGS.AbstractMCMC.AbstractSampler
     model::Any
     vns::Vector{VarName}
+    groups::Vector{Vector{VarName}}
     limit::Float64
     block::Any
     plan::Any
-    halves::Ref{Any}
+    parts::Ref{Any}
     lock::ReentrantLock
     was_split::Threads.Atomic{Bool}
 end
 
 # Threaded sampling copies the sampler for each thread. A draw never changes its block, so
-# the chains share it, and with it the halves they build and the record that they did.
+# the chains share it, and with it the parts they build and the record that they did.
 Base.deepcopy_internal(draw::JointDraw, ::IdDict) = draw
 
 # The most value combinations one draw may visit, at about 3 microseconds each. Drawing
@@ -25,7 +28,12 @@ Base.deepcopy_internal(draw::JointDraw, ::IdDict) = draw
 joint_limit(model, vns) =
     Float64(max(5_000, min(30, length(vns)) * length(model.graph_evaluation_data.sorted_nodes)))
 
-function JointDraw(model, vns; limit = joint_limit(model, vns))
+# A block the spec wrote may take about 3 seconds a draw before it is refused.
+const WHOLE_BLOCK_LIMIT = 1.0e6
+
+# `groups` are the spec's blocks; a single one is the whole draw.
+function JointDraw(model, vns; groups = Vector{VarName}[])
+    limit = length(groups) == 1 ? WHOLE_BLOCK_LIMIT : joint_limit(model, vns)
     others = setdiff(JuliaBUGS.model_parameters(model), vns)
     block = isempty(others) ? model : JuliaBUGS.AbstractPPL.condition(model, others)
     block = set_bugs_mode(block, "marginalized")
@@ -40,28 +48,30 @@ function JointDraw(model, vns; limit = joint_limit(model, vns))
         block = JuliaBUGS.BangBang.setproperty!!(block, :marginalization_cache, cache)
     end
     return JointDraw(
-        model, vns, limit, block, plan, Ref{Any}(nothing), ReentrantLock(), Threads.Atomic{Bool}(false),
+        model, vns, groups, limit, block, plan, Ref{Any}(nothing), ReentrantLock(), Threads.Atomic{Bool}(false),
     )
 end
 
-# A joint draw is all there is for one variable, or for a block the spec asked for.
 function fits(draw::JointDraw, env = draw.block.evaluation_env)
-    (length(draw.vns) == 1 || draw.limit == Inf) && return true
+    length(draw.vns) == 1 && return true
     draw.plan === nothing && return false
     states = draw.plan.range_moves ? joint_states(draw.block, draw.plan, env, draw.limit) : draw.plan.states
     return states <= draw.limit
 end
 
-function halves(draw::JointDraw)
+function parts(draw::JointDraw)
+    length(draw.groups) == 1 && error(
+        "the Gibbs block of $(join(draw.vns, ", ")) has too many combinations of values to draw together; " *
+        "split it, keeping parameters that must change together in one block",
+    )
     return lock(draw.lock) do
-        if draw.halves[] === nothing
+        if draw.parts[] === nothing
             middle = length(draw.vns) ÷ 2
-            draw.halves[] = [
-                JointDraw(draw.model, vns; draw.limit) for
-                vns in (draw.vns[1:middle], draw.vns[(middle + 1):end])
-            ]
+            draw.parts[] = isempty(draw.groups) ?
+                [JointDraw(draw.model, draw.vns[1:middle]), JointDraw(draw.model, draw.vns[(middle + 1):end])] :
+                [JointDraw(draw.model, group; groups = [group]) for group in draw.groups]
         end
-        draw.halves[]
+        draw.parts[]
     end
 end
 
@@ -70,9 +80,10 @@ function draw_jointly(rng, draw::JointDraw, env)
         block = JuliaBUGS.BangBang.setproperty!!(draw.block, :evaluation_env, env)
         return first(JuliaBUGS.gibbs_internal(rng, block, JuliaBUGS.EnumeratedSampler()))
     end
+    pieces = parts(draw)
     draw.was_split[] = true
-    for half in halves(draw)
-        env = Base.invokelatest(draw_jointly, rng, half, env)
+    for piece in pieces
+        env = Base.invokelatest(draw_jointly, rng, piece, env)
     end
     return env
 end
@@ -208,7 +219,8 @@ function elimination_plan(block, others, limit)
     for i in eachindex(nodes)
         rank[i] = get(position, i) do
             parents = JuliaBUGS.MetaGraphsNext.inneighbor_labels(block.g, nodes[i])
-            maximum(vn -> rank[index[vn]], parents; init = 0)
+            # An observed or conditioned parent has its value already, so nothing waits for it.
+            maximum(p -> gd.is_observed_vals[p] ? 0 : rank[p], (index[vn] for vn in parents); init = 0)
         end
     end
     order = sortperm(rank; alg = MergeSort)

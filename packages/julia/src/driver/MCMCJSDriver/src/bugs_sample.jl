@@ -79,8 +79,8 @@ end
 # One spec block becomes one entry of JuliaBUGS's sampler map, keyed by the
 # block's variables together; gradient blocks must carry their AD backend as a
 # tuple. JuliaBUGS checks that the map covers every parameter exactly once. Blocks of
-# finite discrete variables are merged into one, for the reason given above.
-function build_bugs_gibbs(sampler, model, warnings)
+# finite discrete variables are drawn together where that is cheap enough.
+function build_bugs_gibbs(sampler, model)
     adtype = build_adtype(get(sampler, "adtype", "forwarddiff"))
     node_types = bugs_node_types(model)
     pairs = map(sampler["blocks"]) do block
@@ -101,19 +101,15 @@ function build_bugs_gibbs(sampler, model, warnings)
     end
     finite = expand.(first.(filter(is_finite, pairs)))
     if !isempty(finite) && allunique(reduce(vcat, finite))
-        joint = JointDraw(model, reduce(vcat, finite))
-        merged = fits(joint)
-        merged || length(finite) == 1 || push!(warnings, SPLIT_DISCRETE_WARNING)
-        # Blocks too costly to merge stay as the spec wrote them, each drawn whole.
-        blocks = merged ? [joint.vns => joint] : [vns => JointDraw(model, vns; limit = Inf) for vns in finite]
-        pairs = Any[filter(!is_finite, pairs); blocks]
+        vns = reduce(vcat, finite)
+        pairs = Any[filter(!is_finite, pairs); vns => JointDraw(model, vns; groups = finite)]
     end
     return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
 end
 
 # Unlike the Turing path this needs the model: JuliaBUGS's Gibbs validates its
 # sampler map against the model's parameters as it is constructed.
-function build_bugs_sampler(sampler, model, warnings)
+function build_bugs_sampler(sampler, model)
     hmc = bugs_hmc_sampler(sampler)
     hmc === nothing || return hmc
     algorithm = get(sampler, "algorithm", "NUTS")
@@ -121,7 +117,7 @@ function build_bugs_sampler(sampler, model, warnings)
     # Metropolis over each count and continuous parameter in turn, and the route to
     # discrete latents that marginalization declines.
     algorithm == "MH" && return bugs_mh(model)
-    algorithm == "Gibbs" && return build_bugs_gibbs(sampler, model, warnings)
+    algorithm == "Gibbs" && return build_bugs_gibbs(sampler, model)
     return error("the juliabugs backend does not support the $algorithm sampler")
 end
 
