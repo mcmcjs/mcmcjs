@@ -11,4 +11,6 @@ export interface FitResult {
   /** Where a failed run failed, when the runtime reports it. */
   stage?: "data" | "compile" | "sample" | "load_samples" | "predict" | "write" | "spawn" | "worker";
   error?: string;
+  /** Problems that did not stop the fit but may make its result wrong. */
+  warnings?: string[];
 }

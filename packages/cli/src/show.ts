@@ -67,6 +67,7 @@ export function formatRunDetail(
   } else {
     row("status", "ok");
   }
+  for (const warning of record?.warnings ?? []) row("warning", pc.yellow(warning));
   row(
     "started",
     `${entry.started_at} (${timeAgo(entry.started_at)}, ${(entry.elapsed_ms / 1000).toFixed(1)} s)`,
