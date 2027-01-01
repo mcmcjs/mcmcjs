@@ -2490,7 +2490,11 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
     ) => {
       const path = join(dir, `${name}.jl`);
       writeFileSync(path, program(body));
-      const sampler = { ...nuts({ draws: 100, warmup: 100, initial_params }), algorithm: "MH" };
+      const parallel = "threads";
+      const sampler = {
+        ...nuts({ draws: 100, warmup: 100, initial_params, parallel }),
+        algorithm: "MH",
+      };
       const result = await runFit(
         {
           ...mixtureSpec(sampler as ResolvedSpec["sampler"]),

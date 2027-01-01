@@ -15,6 +15,10 @@ struct JointDraw <: JuliaBUGS.AbstractMCMC.AbstractSampler
     was_split::Threads.Atomic{Bool}
 end
 
+# Threaded sampling copies the sampler for each thread. A draw never changes its block, so
+# the chains share it, and with it the halves they build and the record that they did.
+Base.deepcopy_internal(draw::JointDraw, ::IdDict) = draw
+
 # The most value combinations one draw may visit, at about 3 microseconds each. Drawing
 # each variable on its own takes a pass over the graph per variable, so a joint draw may
 # take as many passes, up to 30.
