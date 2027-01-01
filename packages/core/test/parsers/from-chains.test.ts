@@ -36,4 +36,10 @@ describe("toChainArrays", () => {
     const input = { chain_1: { mu: [1, 2, 3] }, chain_2: { mu: [4, 5, 6] } };
     expect(toChainArrays(fromChainArrays(input))).toEqual(input);
   });
+
+  it("keeps NaN through a JSON round trip", () => {
+    const input = { chain_1: { mu: [1, Number.NaN, 0] } };
+    const json = JSON.stringify(toChainArrays(fromChainArrays(input)));
+    expect(toChainArrays(fromChainArrays(JSON.parse(json)))).toEqual(input);
+  });
 });

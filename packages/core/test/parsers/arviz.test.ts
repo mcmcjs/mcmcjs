@@ -88,6 +88,13 @@ describe("parseArvizJson", () => {
     expect([...(s.sampleStats.get("diverging") ?? [])]).toEqual([0, 1, 0, 0]);
   });
 
+  it("reads null as NaN", () => {
+    const s = parseArvizJson({
+      posterior: { data_vars: { mu: { dims: ["chain", "draw"], data: [[1, null, 0]] } } },
+    });
+    expect([...chainView(s, "mu", 0)]).toEqual([1, Number.NaN, 0]);
+  });
+
   it("throws when posterior is missing", () => {
     expect(() => parseArvizJson({})).toThrow(/posterior/);
   });
