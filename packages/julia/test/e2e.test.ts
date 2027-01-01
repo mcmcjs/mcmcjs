@@ -305,11 +305,12 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     }
   }, 900_000);
 
-  it("restores Turing NUTS from a warmup checkpoint", async () => {
+  it("restores Turing NUTS with Mooncake gradients from a warmup checkpoint", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const invocation = { command: env.command, args: env.args };
     const configured = spec(6, 1);
     configured.sampler.warmup = 10;
+    configured.sampler.adtype = "mooncake";
     const baselinePath = join(dir, "warmup-baseline.json");
     const baseline = await runFit(configured, invocation, {
       spawn: createFitRunner(),
@@ -395,7 +396,7 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
       const expected = Array.from(chainView(baselineSamples, leaf, 0));
       expect(Array.from(chainView(resumedSamples, leaf, 0))).toEqual(expected);
     }
-  }, 900_000);
+  }, 1_200_000);
 
   it("keeps the selected chain index in continued warmup checkpoints", async () => {
     const env = ENV as NonNullable<typeof ENV>;

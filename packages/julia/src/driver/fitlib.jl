@@ -523,14 +523,16 @@ function build_and_sample(
             Turing.DynamicPPL.check_model(model)
             Turing.AbstractMCMC.mcmcsample(
                 resume["rng"], model, sampler, draws + visible_warmup;
-                chain_type = FlexiChains.VNChain, initial_state = resume["state"],
+                chain_type = FlexiChains.VNChain,
+                initial_state = restored_state(resume["state"], model, sampler),
                 nadapts = total_warmup, discard_initial = 0,
                 progress = progress_enabled, kw...,
             )
         else
             sample(
                 resume["rng"], model, sampler, draws;
-                initial_state = resume["state"], nadapts = 0, discard_adapt = false,
+                initial_state = restored_state(resume["state"], model, sampler),
+                nadapts = 0, discard_adapt = false,
                 progress = progress_enabled, kw...,
             )
         end
@@ -1375,6 +1377,30 @@ function read_checkpoint(request, identity)
     return saved
 end
 
+# Turing's HMC state holds the log density with its compiled gradient. Julia cannot
+# save the gradient that Mooncake compiles, so a checkpoint leaves the log density out
+# and resuming builds it again the way Turing's first step does.
+saved_state(state) = state
+function saved_state(state::Turing.Inference.HMCState)
+    kept = filter(f -> !(f in (:hamiltonian, :ldf)), fieldnames(typeof(state)))
+    return (; metric = state.hamiltonian.metric, (f => getfield(state, f) for f in kept)...)
+end
+
+restored_state(saved, _model, _sampler) = saved
+function restored_state(saved::NamedTuple, model, sampler)
+    DP = Turing.DynamicPPL
+    ldf = DP.LogDensityFunction(
+        model, DP.getlogjoint_internal, DP.LinkAll(); adtype = sampler.adtype,
+    )
+    hamiltonian = AdvancedHMC.Hamiltonian(
+        saved.metric,
+        Base.Fix1(DP.LogDensityProblems.logdensity, ldf),
+        Base.Fix1(DP.LogDensityProblems.logdensity_and_gradient, ldf),
+    )
+    fields = merge(saved, (; hamiltonian, ldf))
+    return Turing.Inference.HMCState((fields[f] for f in fieldnames(Turing.Inference.HMCState))...)
+end
+
 function checkpoint_writer(dir, identity; offset = 0, chain_base = 0, phase = "sampling")
     mkpath(dir)
     return function (rng, state, chain, iteration, seq; extra = Dict())
@@ -1391,7 +1417,7 @@ function checkpoint_writer(dir, identity; offset = 0, chain_base = 0, phase = "s
                 "chain" => chain_id,
                 "iteration" => phase == "warmup" ? 0 : absolute_iteration,
                 "next_seq" => phase == "warmup" ? 0 : seq + 1,
-                "rng" => deepcopy(rng), "state" => state,
+                "rng" => deepcopy(rng), "state" => saved_state(state),
             ),
             phase == "warmup" ? Dict("phase" => phase, "warmup_iteration" => absolute_iteration) : Dict(),
             extra,
