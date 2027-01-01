@@ -2,4 +2,4 @@
 "mcmcjs": patch
 ---
 
-Commands that read ArviZ JSON, such as `mcmc diagnose`, counted a null draw as 0 instead of a missing value.
+Commands that read ArviZ JSON, such as `mcmc diagnose`, now treat a null draw as a missing value. They used to count it as 0.
