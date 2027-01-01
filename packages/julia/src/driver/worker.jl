@@ -3,7 +3,8 @@
 # connection carries one JSON request line and receives {"mcmcjs":"progress"}
 # lines followed by one final handle_request result line. A {"mcmcjs":"stop"}
 # request shuts the worker down; so does half an hour of idleness.
-include(joinpath(@__DIR__, "MCMCJSDriver", "src", "MCMCJSDriver.jl"))
+include(joinpath(@__DIR__, "load.jl"))
+using MCMCJSDriver: handle_request, JSON, PROGRESS_IO
 using Sockets
 
 const IDLE_TIMEOUT_S = 30 * 60

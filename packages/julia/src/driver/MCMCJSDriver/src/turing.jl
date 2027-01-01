@@ -306,8 +306,8 @@ function build_and_sample(
     end
 end
 
-# Distributed chains need the model's definitions on every process: workers get
-# this file (ModelData and friends), then all processes include the model file
+# Distributed chains need the model's definitions on every process: workers load
+# this package (ModelData and friends), then all processes include the model file
 # into Main so the serialized model's references resolve identically everywhere.
 function setup_distributed(chains, model_file)
     missing_workers = chains - Distributed.nworkers()
@@ -316,9 +316,8 @@ function setup_distributed(chains, model_file)
             Distributed.nprocs() == 1 ? chains : missing_workers;
             exeflags = ["--project=$(Base.active_project())", "--startup-file=no"],
         )
-        Distributed.remotecall_eval(
-            Main, Distributed.workers(), :(Base.include(Main, $DRIVER_FILE))
-        )
+        # Workers start with this process's LOAD_PATH and DEPOT_PATH.
+        Distributed.remotecall_eval(Main, Distributed.workers(), :(import MCMCJSDriver))
     end
     Distributed.remotecall_eval(Main, Distributed.procs(), :(Base.include(Main, $model_file)))
 end
