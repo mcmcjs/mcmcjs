@@ -1,8 +1,10 @@
-# MCMC.js fit library, shared by the one-shot driver (driver.jl) and the
+# MCMC.js driver package, shared by the one-shot driver (driver.jl) and the
 # persistent worker (worker.jl). handle_request runs one fit or predict request
 # (Turing or JuliaBUGS) and writes the draws as the @mcmcjs/core samples
 # artifact (a flat JSON wire). This is the only place that touches the backend
 # chain type (FlexiChains), so a chain-type change is contained here.
+module MCMCJSDriver
+
 using JSON
 using Logging
 import Distributed
@@ -11,10 +13,8 @@ using StableRNGs
 using Turing
 using Turing: VarName
 using SHA
-using Pkg
 import Serialization
-# Imported (not `using`) so they do not pull `@model` etc. into Main and clash
-# with Turing's exports, which would break Turing model files on include.
+# Imported (not `using`) so their exports do not clash with Turing's.
 import JuliaBUGS
 import AdvancedHMC
 # Loading SliceSampling activates JuliaBUGS's extension for its derivative-free samplers.
@@ -27,10 +27,6 @@ import ReverseDiff
 import FlexiChains
 import DimensionalData
 
-# Workers include this file to mirror the master's definitions (ModelData, the
-# helpers a deserialized model may reference) when sampling MCMCDistributed.
-const DRIVER_FILE = @__FILE__
-
 include("progress.jl")
 include("data.jl")
 include("samples.jl")
@@ -40,3 +36,8 @@ include("bugs_sample.jl")
 include("bugs_posterior.jl")
 include("checkpoints.jl")
 include("request.jl")
+
+# A stream saved in the precompiled image does not work in a new process.
+__init__() = (PROGRESS_IO[] = stderr)
+
+end

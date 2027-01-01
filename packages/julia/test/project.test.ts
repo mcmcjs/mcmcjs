@@ -11,7 +11,7 @@ import {
   validatePins,
   validateVersionString,
 } from "../src/project";
-import { pinnedEnvDir } from "../src/runner-common";
+import { loadPath, pinnedEnvDir } from "../src/runner-common";
 
 const freshDir = (): string => mkdtempSync(join(tmpdir(), "mcmcjs-proj-"));
 
@@ -181,7 +181,10 @@ describe("instantiateProject", () => {
       'TOML.parsefile(joinpath(dirname(Base.active_project()), "Manifest.toml"))',
     );
     expect(calls[0]).toContain("(version.major, version.minor) == (VERSION.major, VERSION.minor)");
-    expect(calls.slice(1)).toEqual(["cache", "using Pkg; Pkg.precompile()"]);
+    expect(calls.slice(1)).toEqual([
+      "cache",
+      `using Pkg; Pkg.precompile(); include(${JSON.stringify(loadPath())})`,
+    ]);
     expect(readFileSync(join(dir, "Project.toml"), "utf8")).toBe(project);
     expect(readFileSync(join(dir, "Manifest.toml"), "utf8")).toBe(manifest);
   });

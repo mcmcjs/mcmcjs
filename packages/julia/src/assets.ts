@@ -1,4 +1,6 @@
 import driver from "./driver/driver.jl";
+import load from "./driver/load.jl";
+import driverProject from "./driver/MCMCJSDriver/Project.toml";
 import bugsModel from "./driver/MCMCJSDriver/src/bugs_model.jl";
 import bugsPosterior from "./driver/MCMCJSDriver/src/bugs_posterior.jl";
 import bugsSample from "./driver/MCMCJSDriver/src/bugs_sample.jl";
@@ -16,7 +18,9 @@ import project from "./julia-env/Project.toml";
 /** The Julia driver and pinned environment, by the path each is written to. */
 export const JULIA_ASSETS: Record<string, string> = {
   "driver.jl": driver,
+  "load.jl": load,
   "worker.jl": worker,
+  "MCMCJSDriver/Project.toml": driverProject,
   "MCMCJSDriver/src/MCMCJSDriver.jl": mcmcjsDriver,
   "MCMCJSDriver/src/progress.jl": progress,
   "MCMCJSDriver/src/data.jl": data,

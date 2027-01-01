@@ -81,7 +81,6 @@ jobs:
           cp -r report/dist/. site/report/
           ls site
 
-      # bugs-examples/ belongs to bugs-bundles.yml.
       - name: Publish to mcmcjs.github.io
         if: steps.key.outputs.present == 'true'
         uses: JamesIves/github-pages-deploy-action@v4
@@ -91,8 +90,5 @@ jobs:
           branch: deploy
           folder: site
           clean: true
-          clean-exclude: |
-            bugs-examples
-            bugs-examples/**
           commit-message: "publish the site from ${{ github.sha }}"
           single-commit: true

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -23,6 +23,7 @@ import { runLogLik } from "../src/loglik";
 import { parseObservedData, runObserved } from "../src/observed";
 import { runPredict } from "../src/predict";
 import { managedProjectDir, managedProjectReady } from "../src/project";
+import { driverDir } from "../src/runner-common";
 import { resolveVersion } from "../src/versions";
 
 /**
@@ -2754,4 +2755,29 @@ d("julia e2e: juliabugs imputes a partly observed continuous outcome", () => {
     // An imputation is a draw, not a point estimate, so it has to vary.
     expect(new Set(Array.from(chainView(samples, "y[5]", 0))).size).toBeGreaterThan(1);
   }, 900_000);
+});
+
+describe.skipIf(!ENV)("driver package", () => {
+  // A file where the depot belongs cannot be written to, even by root.
+  it("loads when no depot can hold its compiled copy", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const dir = mkdtempSync(join(tmpdir(), "mcmcjs-e2e-"));
+    try {
+      const driver = join(dir, "driver");
+      cpSync(driverDir(), driver, { recursive: true, filter: (src) => !src.endsWith("depot") });
+      writeFileSync(join(driver, "depot"), "");
+      writeFileSync(join(dir, "compiled"), "");
+      const code = `pushfirst!(DEPOT_PATH, raw"${dir}"); user = copy(DEPOT_PATH); include(raw"${join(driver, "load.jl")}"); print(DEPOT_PATH[1:length(user)] == user && MCMCJSDriver.handle_request isa Function)`;
+      const stdout = await createRunner(240_000)(env.command, [
+        ...env.args,
+        "--startup-file=no",
+        `--project=${env.projectDir}`,
+        "-e",
+        code,
+      ]);
+      expect(stdout).toBe("true");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 300_000);
 });

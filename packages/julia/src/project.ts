@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson, DEFAULT_JULIA_CHANNEL } from "@mcmcjs/core";
 import { type CommandRunner, createRunner } from "@mcmcjs/engine";
-import { pinnedEnvDir, sha256 } from "./runner-common";
+import { loadPath, pinnedEnvDir, sha256 } from "./runner-common";
 
 const PACKAGES = [
   "Turing",
@@ -156,6 +156,12 @@ function usesPinnedEnv(version: string | undefined, pins?: PackagePins): boolean
   return !hasPins(pins) && version === DEFAULT_JULIA_CHANNEL && existsSync(pinnedEnvDir());
 }
 
+/** Precompiles the project, then the driver package, which no Manifest lists. */
+function precompileCode(): string {
+  const path = JSON.stringify(loadPath()).replaceAll("$", "\\$");
+  return `Pkg.precompile(); include(${path})`;
+}
+
 /**
  * Ensures the managed Julia project exists with the inference packages installed
  * (version-pinned where `pins` requests). Idempotent: returns immediately when
@@ -181,10 +187,10 @@ export async function ensureProject(
       "--startup-file=no",
       `--project=${dir}`,
       "-e",
-      "using Pkg; Pkg.instantiate(); Pkg.precompile()",
+      `using Pkg; Pkg.instantiate(); ${precompileCode()}`,
     ]);
   } else {
-    const code = `using Pkg; Pkg.add(${packageSpecsCode(pins)}); Pkg.precompile()`;
+    const code = `using Pkg; Pkg.add(${packageSpecsCode(pins)}); ${precompileCode()}`;
     await run(juliaBin, ["--startup-file=no", `--project=${dir}`, "-e", code]);
   }
   writeFileSync(sentinelPath(dir), expectedSentinel(pins));
@@ -241,7 +247,7 @@ Pkg.instantiate(; allow_autoprecomp=false)`,
     assertManifestUnchanged();
   }
   try {
-    await run(juliaBin, [...args, "using Pkg; Pkg.precompile()"]);
+    await run(juliaBin, [...args, `using Pkg; ${precompileCode()}`]);
   } finally {
     assertManifestUnchanged();
   }

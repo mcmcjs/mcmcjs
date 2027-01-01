@@ -206,10 +206,10 @@ function gradient_matches_differences(wrapped, x; rtol = 1e-4)
     return sqrt(sum(abs2, grad .- diffs)) <= rtol * max(sqrt(sum(abs2, diffs)), 1.0)
 end
 
-# AdvancedHMC starts from a fresh draw unless handed a starting vector, so an
-# initialized model's values reach a gradient sampler through this. The
-# environment-based samplers start from the model's own environment, which
-# `initialize!` has already set.
+# A gradient sampler keeps the initialized values by itself but redraws the other
+# parameters for each chain, so the whole starting vector that `finite_start` chose
+# is handed to it. The environment-based samplers start from the model's own
+# environment, which `initialize!` has already set.
 function bugs_initial_params(model, sampler)
     haskey(sampler, "initial_params") || return nothing
     get(sampler, "algorithm", "NUTS") in ENV_BASED_BUGS_SAMPLERS && return nothing
