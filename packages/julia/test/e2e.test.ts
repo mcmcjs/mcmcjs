@@ -1078,6 +1078,80 @@ end
     expect(longer.status).toBe("error");
     expect(longer.error).toContain("do not fit a");
   }, 300_000);
+
+  it("reads a discrete parameter back as the integer the model indexes with", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "discrete_index.jl");
+    writeFileSync(
+      path,
+      `using Turing
+
+@model function build_model(data)
+    y = data["y"]
+    w ~ DiscreteNonParametric([1.0, 2.0], [0.5, 0.5])
+    w isa Float64 || error("w is not a float")
+    flip ~ Bernoulli(0.5)
+    z = [1, 1]
+    z[1] ~ Categorical(3)
+    if !flip
+        z[2] ~ Categorical(3)
+    end
+    c ~ filldist(Categorical(2), 2)
+    m = [10.0, 20.0, 30.0]
+    for i in 1:2
+        y[i] ~ Normal(m[z[i]] + c[c[i]] + (flip ? 100.0 : 0.0), 0.001 * w)
+    end
+end
+`,
+    );
+    const parameters = ["w", "flip", "z[1]", "z[2]", "c[1]", "c[2]"];
+    const samplesPath = join(dir, "discrete_index.json");
+    writeFileSync(
+      samplesPath,
+      JSON.stringify({
+        size: [2, 6, 1],
+        value_flat: [1, 2, 0, 1, 1, 3, 2, null, 2, 1, 1, 2],
+        parameters,
+        name_map: { parameters, internals: [] },
+      }),
+    );
+    const base = spec(2, 1);
+    const discreteSpec: ResolvedSpec = {
+      ...base,
+      model: { ...base.model, path },
+      modelPath: path,
+      data: { y: [11, 22] },
+      predict: { targets: ["y"] },
+    };
+    const julia = { command: env.command, args: env.args };
+    const io = { spawn: createFitRunner(), projectDir: env.projectDir, samplesPath };
+
+    const predictPath = join(dir, "discrete_index.predict.json");
+    const predicted = await runPredict(discreteSpec, julia, { ...io, outPath: predictPath });
+    expect(predicted.status, predicted.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(predictPath, "utf8"));
+    const draws = ["y[1]", "y[2]"].map((name) => chainView(predictive, name, 0));
+    expect(draws[0]?.[0]).toBeCloseTo(11, 1);
+    expect(draws[1]?.[0]).toBeCloseTo(22, 1);
+    expect(draws[0]?.[1]).toBeCloseTo(131, 1);
+    expect(draws[1]?.[1]).toBeCloseTo(112, 1);
+
+    const loglikPath = join(dir, "discrete_index.loglik.json");
+    const loglik = await runLogLik(discreteSpec, julia, { ...io, outPath: loglikPath });
+    expect(loglik.status, loglik.error).toBe("ok");
+    const ll = parseSamples(readFileSync(loglikPath, "utf8"));
+    const density = -Math.log(0.001) - Math.log(2 * Math.PI) / 2;
+    expect(chainView(ll, "y[1]", 0)[0]).toBeCloseTo(density, 8);
+    expect(chainView(ll, "y[2]", 0)[0]).toBeCloseTo(density, 8);
+
+    const observedPath = join(dir, "discrete_index.observed.json");
+    const observed = await runObserved(discreteSpec, julia, { ...io, outPath: observedPath });
+    expect(observed.status, observed.status === "error" ? observed.error : "").toBe("ok");
+    expect(parseObservedData(readFileSync(observedPath, "utf8")).terms).toEqual([
+      { name: "y[1]", value: 11 },
+      { name: "y[2]", value: 22 },
+    ]);
+  }, 600_000);
 });
 
 d("julia e2e: juliabugs streams draws that reconstruct the final samples", () => {
