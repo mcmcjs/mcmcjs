@@ -2423,6 +2423,54 @@ d("julia e2e: juliabugs discrete latents through every sampler", () => {
     }
   }, 900_000);
 
+  it("moves discrete latents that must agree, and warns about counts that cannot", async () => {
+    const path = join(dir, "tied_bugs.jl");
+    writeFileSync(
+      path,
+      `import JuliaBUGS
+
+const model_def = JuliaBUGS.@bugs begin
+    g ~ dbern(0.5)
+    h ~ dbern(g)
+    y ~ dnorm(h, 1)
+    n ~ dpois(5)
+    k ~ dbin(1, n)
+    x ~ dnorm(k, 1)
+end
+
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    );
+    const env = ENV as NonNullable<typeof ENV>;
+    const mh = { algorithm: "MH", adapt_delta: 0.8 } as const;
+    const samplers: Record<string, ResolvedSpec["sampler"]> = {
+      mh: { ...nuts({ draws: 1000, warmup: 0 }), algorithm: "MH" },
+      gibbs: {
+        ...nuts({ draws: 1000, warmup: 0 }),
+        algorithm: "Gibbs",
+        blocks: ["g", "h", "n", "k"].map((name) => ({ variables: [name], ...mh })),
+      },
+    };
+    for (const [name, sampler] of Object.entries(samplers)) {
+      const outPath = join(dir, `tied_${name}.samples.json`);
+      const result = await runFit(
+        {
+          ...mixtureSpec({ ...sampler, initial_params: { n: 5, k: 5 } }),
+          model: { kind: "file", path, entry: "build_model" },
+          modelPath: path,
+          data: { y: 0.5, x: 5 },
+        },
+        { command: env.command, args: env.args },
+        { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
+      );
+      expect(result.status, result.error).toBe("ok");
+      // y = 0.5 is equally likely under both states.
+      const samples = parseSamples(readFileSync(outPath, "utf8"));
+      expect(Math.abs(pooledMean(samples, "g") - 0.5)).toBeLessThan(0.06);
+      expect(result.warnings?.join()).toMatch(/^n had the same value/);
+    }
+  }, 900_000);
+
   it("rejects a Gibbs map that does not cover every parameter", async () => {
     const { result } = await fitMixture("mix_gibbs_partial", {
       ...nuts(),

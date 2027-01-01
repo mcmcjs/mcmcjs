@@ -179,7 +179,7 @@ function handle_request(request)
                         prepare_bugs_model, model, sampler_conf,
                         get(request["model"], "evaluation_mode", nothing),
                     )
-                    sampler = Base.invokelatest(build_bugs_sampler, sampler_conf, model)
+                    sampler = Base.invokelatest(build_bugs_sampler, sampler_conf, model, warnings)
                     warmup = Int(get(sampler_conf, "warmup", 1000))
                     threads = parallel == "threads"
                     identity = checkpointing ? checkpoint_identity(request) : nothing
@@ -202,7 +202,7 @@ function handle_request(request)
                             chain_base = resumed !== nothing ? resumed["chain"] :
                                 chain_selection === nothing ? 0 : chain_selection["index"],
                         ) : nothing
-                    Base.invokelatest(
+                    sampled = Base.invokelatest(
                         sample_bugs, model, sampler, warmup, draws, chains, rng;
                         callback = cb, thin = Int(get(request["sampler"], "thin", 1)), threads,
                         resume = resumed, chain_selection,
@@ -210,6 +210,11 @@ function handle_request(request)
                             bugs_initial_params, model, sampler_conf,
                         ),
                     )
+                    if sampler isa JuliaBUGS.Gibbs
+                        stuck = Base.invokelatest(stuck_parameters_warning, model, sampled)
+                        stuck === nothing || push!(warnings, stuck)
+                    end
+                    sampled
                 end
                 vnchain_to_wire(chn; keep = bugs_column_filter(request, model))
             else
