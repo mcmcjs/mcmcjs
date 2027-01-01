@@ -810,24 +810,24 @@ end
     );
     const outPath = join(dir, "null_entries.json");
     const base = spec(300, 2);
-    const result = await runFit(
-      {
-        ...base,
-        model: { ...base.model, path },
-        modelPath: path,
-        data: {
-          x: [0.1, null, -0.1, 0.05],
-          y: [
-            [4.9, 5.1],
-            [5.0, null],
-            [5.3, 5.2],
-            [4.8, 5.05],
-          ],
-        },
+    const nullSpec: ResolvedSpec = {
+      ...base,
+      model: { ...base.model, path },
+      modelPath: path,
+      data: {
+        x: [0.1, null, -0.1, 0.05],
+        y: [
+          [4.9, 5.1],
+          [5.0, null],
+          [5.3, 5.2],
+          [4.8, 5.05],
+        ],
       },
-      { command: env.command, args: env.args },
-      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
-    );
+      predict: { targets: ["y"] },
+    };
+    const julia = { command: env.command, args: env.args };
+    const io = { spawn: createFitRunner(), projectDir: env.projectDir };
+    const result = await runFit(nullSpec, julia, { ...io, outPath });
     expect(result.status, result.error).toBe("ok");
     expect(result.warnings).toBeUndefined();
     const samples = parseSamples(readFileSync(outPath, "utf8"));
@@ -835,6 +835,36 @@ end
     // A prior draw of y[2][2] kept as an observation pulls mu and sigma away.
     expect(Math.abs(pooledMean(samples, "mu") - 5.05)).toBeLessThan(0.2);
     expect(pooledMean(samples, "sigma")).toBeLessThan(0.5);
+
+    const loglikPath = join(dir, "null_entries.loglik.json");
+    const loglik = await runLogLik(nullSpec, julia, {
+      ...io,
+      outPath: loglikPath,
+      samplesPath: outPath,
+    });
+    expect(loglik.status, loglik.error).toBe("ok");
+    const ll = parseSamples(readFileSync(loglikPath, "utf8"));
+    const observed = ["y[1][1]", "y[1][2]", "y[2][1]", "y[3][1]", "y[3][2]", "y[4][1]", "y[4][2]"];
+    expect([...ll.variables].sort()).toEqual(observed);
+    for (const chain of [0, 1]) {
+      const total = chainView(samples, "loglikelihood", chain);
+      const columns = observed.map((name) => chainView(ll, name, chain));
+      for (let i = 0; i < ll.nDraws; i++) {
+        const sum = columns.reduce((acc, column) => acc + (column[i] as number), 0);
+        expect(sum).toBeCloseTo(total[i] as number, 8);
+      }
+    }
+
+    const predictPath = join(dir, "null_entries.predict.json");
+    const predicted = await runPredict(nullSpec, julia, {
+      ...io,
+      outPath: predictPath,
+      samplesPath: outPath,
+    });
+    expect(predicted.status, predicted.error).toBe("ok");
+    const predictive = parseSamples(readFileSync(predictPath, "utf8"));
+    expect([...predictive.variables].sort()).toEqual([...observed, "y[2][2]"].sort());
+    expect(Math.abs(pooledMean(predictive, "y[1][1]") - 5.15)).toBeLessThan(0.3);
   }, 600_000);
 });
 
