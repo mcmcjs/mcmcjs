@@ -2526,13 +2526,13 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
     const y = Array.from({ length: 40 }, (_, i) => (i % 8 < 4 ? 0 : 1));
     expect((await fit("state_chain", chain, { N: 40, y })).warnings).toBeUndefined();
 
-    // n starts at 3, where the k are cheap to draw together, and settles near 100.
+    // n starts at 40, where the k are cheap to draw together, and settles near 100.
     const growing = `    n ~ dpois(100)
     for i in 1:2
         k[i] ~ dbin(0.5, n)
     end
     y ~ dnorm(k[1] + k[2], 1)`;
-    const inits = { n: 3, k: [1, 1] };
+    const inits = { n: 40, k: [20, 20] };
     const { warnings } = await fit("growing_range", growing, { y: 100 }, inits);
     expect(warnings?.join()).toMatch(/some were drawn in groups/);
     // A block the spec writes is drawn whole.
