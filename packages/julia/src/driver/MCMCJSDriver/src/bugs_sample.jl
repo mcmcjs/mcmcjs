@@ -41,63 +41,26 @@ function bugs_mh_kernel(model, vns, node_types)
     return JuliaBUGS.AdvancedMH.RWMH([DiscreteUniform(-1, 1) for _ in expanded])
 end
 
-# The most value combinations one exact draw may visit, at about 3 microseconds each.
-const MAX_JOINT_STATES = 5_000
-
-# How many value combinations an exact joint draw of `vns` visits. JuliaBUGS sums the
-# latents out in graph order, so independent states and chains of states cost little
-# however many there are, and states that share one observation multiply.
-function joint_draw_states(model, vns)
-    others = setdiff(JuliaBUGS.model_parameters(model), vns)
-    block = isempty(others) ? model : JuliaBUGS.AbstractPPL.condition(model, others)
-    block = set_bugs_mode(block, "marginalized")
-    cache = block.marginalization_cache
-    cache === nothing && return Inf
-    gd = block.graph_evaluation_data
-    states(i) = length(
-        JuliaBUGS.Model._enumerate_discrete_values(
-            gd.node_function_vals[i](block.evaluation_env, gd.loop_vars_vals[i]),
-        ),
-    )
-    return sum(values(cache.minimal_cache_keys)) do frontier
-        prod(i -> Float64(states(i)), frontier; init = 1.0)
-    end
-end
-
-# Drawing each variable on its own costs a pass over the graph per variable, so a joint
-# draw no dearer than that is always worth it.
-function can_draw_jointly(model, vns)
-    length(vns) > 1 || return true
-    limit = max(MAX_JOINT_STATES, length(vns) * length(model.graph_evaluation_data.sorted_nodes))
-    return Base.invokelatest(joint_draw_states, model, vns) <= limit
-end
-
-function joint_blocks(model, vns)
-    can_draw_jointly(model, vns) && return [vns]
-    half = length(vns) ÷ 2
-    return [joint_blocks(model, vns[1:half]); joint_blocks(model, vns[(half + 1):end])]
-end
-
-# Two discrete states that must agree can only change together, so updating them in
-# separate blocks leaves every chain on its starting values, which R-hat cannot see.
-# The finite ones are therefore drawn together, and in groups where that is too costly.
-split_discrete_warning(n) =
-    "the finite discrete parameters are too strongly connected to draw together, so they are drawn in $n groups. " *
+const SPLIT_DISCRETE_WARNING =
+    "the finite discrete parameters are too strongly connected to always draw together, so some were drawn in groups. " *
     "Parameters in different groups that must change together can stay at their starting values, and R-hat cannot show it. " *
     "Put such parameters in one Gibbs block."
 
-function bugs_mh(model, warnings)
+# One exact joint draw of the finite discrete parameters, then one block per remaining
+# parameter with the kernel its own support calls for.
+function bugs_mh(model)
     node_types = bugs_node_types(model)
     parameters = JuliaBUGS.model_parameters(model)
     finite = filter(vn -> node_types[vn] === :discrete_finite, parameters)
-    blocks = isempty(finite) ? [] : joint_blocks(model, finite)
-    length(blocks) > 1 && push!(warnings, split_discrete_warning(length(blocks)))
-    append!(blocks, [[vn] for vn in parameters if node_types[vn] !== :discrete_finite])
-    return JuliaBUGS.Gibbs(
-        model,
-        JuliaBUGS.OrderedDict(vns => bugs_mh_kernel(model, vns, node_types) for vns in blocks),
-    )
+    pairs = Any[
+        [vn] => bugs_mh_kernel(model, [vn], node_types) for
+        vn in parameters if node_types[vn] !== :discrete_finite
+    ]
+    isempty(finite) || pushfirst!(pairs, finite => JointDraw(model, finite))
+    return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
 end
+
+was_split(sampler) = any(c -> c isa JointDraw && c.was_split[], values(sampler.sampler_map))
 
 # A count or continuous parameter that no chain ever moved: the same trap as above, in
 # the parameters that cannot be drawn exactly.
@@ -136,14 +99,14 @@ function build_bugs_gibbs(sampler, model, warnings)
         members = expand(first(pair))
         return !isempty(members) && all(vn -> node_types[vn] === :discrete_finite, members)
     end
-    finite = filter(is_finite, pairs)
-    if length(finite) > 1
-        vns = reduce(vcat, expand.(first.(finite)))
-        if can_draw_jointly(model, vns)
-            pairs = [filter(!is_finite, pairs); vns => last(first(finite))]
-        else
-            push!(warnings, split_discrete_warning(length(finite)))
-        end
+    finite = expand.(first.(filter(is_finite, pairs)))
+    if !isempty(finite) && allunique(reduce(vcat, finite))
+        joint = JointDraw(model, reduce(vcat, finite))
+        merged = fits(joint)
+        merged || length(finite) == 1 || push!(warnings, SPLIT_DISCRETE_WARNING)
+        # Blocks too costly to merge stay as the spec wrote them, each drawn whole.
+        blocks = merged ? [joint.vns => joint] : [vns => JointDraw(model, vns; limit = Inf) for vns in finite]
+        pairs = Any[filter(!is_finite, pairs); blocks]
     end
     return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
 end
@@ -157,7 +120,7 @@ function build_bugs_sampler(sampler, model, warnings)
     algorithm == "Slice" && return bugs_slice_sampler(sampler)
     # Metropolis over each count and continuous parameter in turn, and the route to
     # discrete latents that marginalization declines.
-    algorithm == "MH" && return bugs_mh(model, warnings)
+    algorithm == "MH" && return bugs_mh(model)
     algorithm == "Gibbs" && return build_bugs_gibbs(sampler, model, warnings)
     return error("the juliabugs backend does not support the $algorithm sampler")
 end

@@ -211,6 +211,7 @@ function handle_request(request)
                         ),
                     )
                     if sampler isa JuliaBUGS.Gibbs
+                        was_split(sampler) && push!(warnings, SPLIT_DISCRETE_WARNING)
                         stuck = Base.invokelatest(stuck_parameters_warning, model, sampled)
                         stuck === nothing || push!(warnings, stuck)
                     end

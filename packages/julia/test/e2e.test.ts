@@ -2472,6 +2472,63 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
     }
   }, 900_000);
 
+  it("draws a long chain of states whole, and splits one draw that grows too costly", async () => {
+    const program = (body: string) => `import JuliaBUGS
+
+const model_def = JuliaBUGS.@bugs begin
+${body}
+end
+
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`;
+    const env = ENV as NonNullable<typeof ENV>;
+    const fit = async (
+      name: string,
+      body: string,
+      data: Record<string, unknown>,
+      initial_params?: Record<string, number | number[]>,
+    ) => {
+      const path = join(dir, `${name}.jl`);
+      writeFileSync(path, program(body));
+      const sampler = { ...nuts({ draws: 100, warmup: 100, initial_params }), algorithm: "MH" };
+      const result = await runFit(
+        {
+          ...mixtureSpec(sampler as ResolvedSpec["sampler"]),
+          model: { kind: "file", path, entry: "build_model" },
+          modelPath: path,
+          data,
+        },
+        { command: env.command, args: env.args },
+        {
+          spawn: createFitRunner(),
+          projectDir: env.projectDir,
+          outPath: join(dir, `${name}.samples.json`),
+        },
+      );
+      expect(result.status, result.error).toBe("ok");
+      return result.warnings;
+    };
+
+    const chain = `    z[1] ~ dbern(0.5)
+    for i in 2:N
+        z[i] ~ dbern(0.1 + 0.8 * z[i - 1])
+    end
+    for i in 1:N
+        y[i] ~ dnorm(z[i], 1)
+    end`;
+    const y = Array.from({ length: 40 }, (_, i) => (i % 8 < 4 ? 0 : 1));
+    expect(await fit("state_chain", chain, { N: 40, y })).toBeUndefined();
+
+    // n starts at 3, where the k are cheap to draw together, and settles near 40.
+    const growing = `    n ~ dpois(40)
+    for i in 1:3
+        k[i] ~ dbin(0.5, n)
+    end
+    y ~ dnorm(k[1] + k[2] + k[3], 1)`;
+    const warnings = await fit("growing_range", growing, { y: 60 }, { n: 3, k: [1, 1, 1] });
+    expect(warnings?.join()).toMatch(/some were drawn in groups/);
+  }, 900_000);
+
   it("rejects a Gibbs map that does not cover every parameter", async () => {
     const { result } = await fitMixture("mix_gibbs_partial", {
       ...nuts(),
