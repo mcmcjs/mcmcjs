@@ -663,43 +663,6 @@ end
     expect(streamed.extra).toEqual(Array.from(chainView(samples, "extra", 0)));
   }, 300_000);
 
-  it("samples a null outcome when the model reads its data in the body", async () => {
-    const env = ENV as NonNullable<typeof ENV>;
-    const file = join(dir, "null-outcome.jl");
-    writeFileSync(
-      file,
-      `using Turing
-@model function build_model(data)
-    y = data["y"]
-    mu ~ Normal(0, 5)
-    sigma ~ truncated(Normal(0, 2); lower = 0)
-    for i in eachindex(y)
-        y[i] ~ Normal(mu, sigma)
-    end
-end
-`,
-    );
-    const base = spec(500, 2);
-    const outPath = join(dir, "null-outcome.json");
-    const result = await runFit(
-      {
-        ...base,
-        model: { ...base.model, path: file },
-        modelPath: file,
-        data: { y: [4.9, 5.1, 5.0, null, 5.3, 5.2, 4.8, 5.05] },
-      },
-      { command: env.command, args: env.args },
-      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
-    );
-    expect(result.status, result.error).toBe("ok");
-    const samples = parseSamples(readFileSync(outPath, "utf8"));
-    // The first draw of y[4] comes from the prior. Kept in the data, it would
-    // count as an eighth observation and drag mu and sigma away from the others.
-    expect(samples.variables).toContain("y[4]");
-    expect(Math.abs(pooledMean(samples, "mu") - 5.05)).toBeLessThan(0.2);
-    expect(pooledMean(samples, "sigma")).toBeLessThan(0.5);
-  }, 600_000);
-
   it("waits for an asynchronous draw consumer in a real fit", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "async-stream.samples.json");

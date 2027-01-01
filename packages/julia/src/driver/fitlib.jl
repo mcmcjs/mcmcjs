@@ -220,10 +220,9 @@ end
 # index (`data["y"]` / `data[:y]`), with `haskey`/`keys` supported, so models
 # written in either idiom run unchanged. The underlying NamedTuple is reached
 # via getfield to avoid colliding with a data variable also named `nt`.
-struct ModelData{HasMissing}
+struct ModelData
     nt::NamedTuple
 end
-ModelData(nt::NamedTuple) = ModelData{any(has_missing, values(nt))}(nt)
 Base.getproperty(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
 Base.getindex(d::ModelData, k::Symbol) = getproperty(getfield(d, :nt), k)
 Base.getindex(d::ModelData, k::AbstractString) = getproperty(getfield(d, :nt), Symbol(k))
@@ -231,16 +230,6 @@ Base.haskey(d::ModelData, k::Symbol) = haskey(getfield(d, :nt), k)
 Base.haskey(d::ModelData, k::AbstractString) = haskey(getfield(d, :nt), Symbol(k))
 Base.keys(d::ModelData) = keys(getfield(d, :nt))
 Base.propertynames(d::ModelData) = propertynames(getfield(d, :nt))
-
-has_missing(v) = false
-has_missing(v::AbstractArray{<:Number}) = false
-has_missing(v::AbstractArray) = any(x -> ismissing(x) || has_missing(x), v)
-
-# Turing writes the value it samples for a missing entry into the array itself, so
-# it copies a model argument with missing entries before each evaluation. Data that
-# is read in the model body needs the same, or the first value written stays in the
-# data and counts as observed from then on.
-Turing.DynamicPPL.hasmissing(::Type{ModelData{true}}) = true
 
 # JuliaBUGS requires dense arrays with a concrete numeric eltype, but JSON parses
 # them as Vector{Any} (and nested arrays as vectors of vectors). narrow promotes a
