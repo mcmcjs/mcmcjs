@@ -91,6 +91,17 @@ end
 
 const TABLE_DATA = { y: [4.9, 5.1, 5.0, 4.7, 5.3, 5.2, 4.8, 5.05] }; // mean ~5.006
 
+// Leapfrog steps past the wall at 0.5 have infinite energy, and `bound` is
+// infinite for the draws below zero.
+const NON_FINITE_MODEL = `using Turing
+
+@model function build_model(data)
+    x ~ Normal(0, 1)
+    bound := x < 0 ? Inf : x
+    Turing.@addlogprob! (x > 0.5 ? -Inf : 0.0)
+end
+`;
+
 let dir: string;
 let modelPath: string;
 
@@ -527,6 +538,43 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
         .map((b) => b.seq)
         .sort((a, c) => a - c);
       expect(seqs).toEqual(seqs.map((_, i) => i));
+    }
+  }, 300_000);
+
+  it("streams a non-finite parameter or sampler statistic as NaN", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const nonFinitePath = join(dir, "non_finite.jl");
+    writeFileSync(nonFinitePath, NON_FINITE_MODEL);
+    const outPath = join(dir, "non-finite.samples.json");
+    const batches: DrawBatch[] = [];
+    const configured = spec(300, 1);
+    const result = await runFit(
+      {
+        ...configured,
+        model: { kind: "file", path: nonFinitePath, entry: "build_model" },
+        modelPath: nonFinitePath,
+        data: {},
+        seed: 1,
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath,
+        onDraws: (batch) => batches.push(batch),
+      },
+    );
+
+    expect(result.status, result.error).toBe("ok");
+    const samples = parseSamples(readFileSync(outPath, "utf8"));
+    const columns = reconstructChain(batches, 0);
+    for (const leaf of [...samples.variables, ...samples.sampleStats.keys()]) {
+      expect(columns[leaf]).toEqual(Array.from(chainView(samples, leaf, 0)));
+    }
+    for (const leaf of ["bound", "max_hamiltonian_energy_error"]) {
+      const nonFinite = columns[leaf]?.filter(Number.isNaN).length;
+      expect(nonFinite, leaf).toBeGreaterThan(0);
+      expect(nonFinite, leaf).toBeLessThan(300);
     }
   }, 300_000);
 
