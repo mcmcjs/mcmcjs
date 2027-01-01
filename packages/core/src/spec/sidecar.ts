@@ -20,4 +20,6 @@ export interface RunRecord {
   samples_file: string;
   started_at: string;
   elapsed_ms: number;
+  /** Problems that did not stop the fit but may make its result wrong. */
+  warnings?: string[];
 }

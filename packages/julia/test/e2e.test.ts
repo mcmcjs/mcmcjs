@@ -759,6 +759,29 @@ d("julia e2e: an outcome read from the data table is observed, not sampled", () 
     // Data mean is ~5.006; the prior mean is 0, so this only passes if `y` was
     // conditioned (observed) rather than sampled.
     expect(mean).toBeCloseTo(5.006, 0);
+    expect(result.warnings).toBeUndefined();
+  }, 300_000);
+
+  it("warns once when the model samples a variable that holds data", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const ignoredModelPath = join(dir, "ignored_model.jl");
+    writeFileSync(ignoredModelPath, TABLE_MODEL.replace('data["y"]', 'data["outcome"]'));
+    const result = await runFit(
+      {
+        ...spec(20, 2),
+        model: { kind: "file", path: ignoredModelPath, entry: "build_model" },
+        modelPath: ignoredModelPath,
+        data: { outcome: TABLE_DATA.y },
+      },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath: join(dir, "ignored.samples.json"),
+      },
+    );
+    expect(result.status).toBe("ok");
+    expect(result.warnings).toEqual([expect.stringContaining("the model samples y,")]);
   }, 300_000);
 });
 

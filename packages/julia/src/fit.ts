@@ -138,6 +138,8 @@ export function finalizeOkFit(
   }
 
   const julia = provenance?.julia_version as string | undefined;
+  const reported = provenance?.warnings as string[] | undefined;
+  const warnings = reported?.length ? { warnings: reported } : {};
   const record: RunRecord = {
     schema_version: RUN_RECORD_SCHEMA_VERSION,
     spec_hash: spec.specHash,
@@ -154,6 +156,7 @@ export function finalizeOkFit(
     samples_file: io.outPath,
     started_at: startedAt,
     elapsed_ms: elapsedMs,
+    ...warnings,
   };
   writeFileSync(io.recordPath ?? `${io.outPath}.run.json`, `${JSON.stringify(record, null, 2)}\n`);
 
@@ -163,6 +166,7 @@ export function finalizeOkFit(
     runtimeRequested,
     runtimeActual: julia,
     elapsedMs,
+    ...warnings,
   };
 }
 

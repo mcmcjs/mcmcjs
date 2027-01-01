@@ -45,6 +45,22 @@ function spec(): ResolvedSpec {
 const out = (): string => join(mkdtempSync(join(tmpdir(), "mcmcjs-fit-test-")), "out.json");
 
 describe("runFit", () => {
+  it("carries the driver's warnings into the result and the run record", async () => {
+    const outPath = out();
+    const warnings = ["the model samples y"];
+    const spawn: FitRunner = async () => {
+      writeFileSync(outPath, SAMPLES);
+      return { stdout: JSON.stringify({ julia_version: "1.12.6", warnings }), stderr: "", code: 0 };
+    };
+    const result = await runFit(
+      spec(),
+      { command: "/bin/julia", args: [] },
+      { spawn, projectDir: "/proj", outPath },
+    );
+    expect(result.warnings).toEqual(warnings);
+    expect(JSON.parse(readFileSync(`${outPath}.run.json`, "utf8")).warnings).toEqual(warnings);
+  });
+
   it("writes a samples file and run record, and reports ok", async () => {
     const outPath = out();
     let argv: string[] = [];
