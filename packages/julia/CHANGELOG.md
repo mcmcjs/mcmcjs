@@ -1,5 +1,13 @@
 # @mcmcjs/julia
 
+## 0.23.14
+
+### Patch Changes
+
+- f0e8e96: The Julia driver is now a precompiled Julia package. Setting up a Julia environment compiles it once, and so does the first fit after an upgrade.
+- ffefecf: Update the shipped Julia environment to JuliaBUGS 0.18.6. NUTS and HMC fits now start from the initial values that the model file passes to `JuliaBUGS.compile`, which they used to ignore, and a fit that finds no valid starting point stops with an error instead of returning chains that never moved. Large auto-marginalized models such as Cervix no longer overflow the stack, and ForwardDiff works on models such as Jaws, where a `dmnorm`, `dmt` or `dwish` matrix depends on the parameters. Draws for the same seed can differ from earlier versions.
+- 6138985: The Julia driver is now several files instead of one. Fits and results stay the same.
+
 ## 0.23.13
 
 ### Patch Changes
