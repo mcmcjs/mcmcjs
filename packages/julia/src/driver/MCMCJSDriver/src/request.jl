@@ -1,0 +1,280 @@
+# Model loading and the handler that runs one request.
+
+function provenance()
+    packages = Dict{String,String}()
+    for (_, info) in Pkg.dependencies()
+        if info.name in
+           ("Turing", "FlexiChains", "DynamicPPL", "AbstractMCMC", "JuliaBUGS", "AdvancedHMC", "SliceSampling", "ForwardDiff", "Mooncake", "ADTypes") &&
+           info.version !== nothing
+            packages[info.name] = string(info.version)
+        end
+    end
+    manifest = joinpath(dirname(Base.active_project()), "Manifest.toml")
+    return Dict(
+        "julia_version" => string(VERSION),
+        "packages" => packages,
+        "manifest_sha256" => isfile(manifest) ? bytes2hex(sha256(read(manifest))) : "",
+    )
+end
+
+# Load the user's model file into a throwaway module. Isolation keeps repeated
+# requests in the persistent worker from colliding on names (e.g. two models each
+# defining `const model_def`), and confines the model's globals to their own scope.
+function load_model_module(path; checkpoint = false)
+    mod = if checkpoint
+        name = Symbol("MCMCJSModel_", bytes2hex(sha256(read(abspath(path))))[1:24])
+        isdefined(Main, name) && error("checkpoint model module already loaded in this process")
+        Core.eval(Main, :(module $name end))
+        # Julia 1.12 requires this new binding to be read in its definition world.
+        Base.invokelatest(getfield, Main, name)
+    else
+        Module(gensym(:UserModel))
+    end
+    if endswith(lowercase(path), ".bugs")
+        # A bare BUGS program, parsed as the string form of `@bugs` parses it with
+        # dotted names kept, and given the entry a Julia model file would define.
+        model_def = JuliaBUGS.Parser._bugs_string_input(read(abspath(path), String), false)
+        Core.eval(mod, :(using JuliaBUGS))
+        Core.eval(mod, :(const model_def = $(Meta.quot(model_def))))
+        Core.eval(
+            mod, :(build_model(data, inits = (;)) = JuliaBUGS.compile(model_def, data, inits)),
+        )
+    else
+        Base.include(mod, abspath(path))
+    end
+    return mod
+end
+
+# Resolve the model entry function: use the requested name, falling back to the
+# conventional build_model. This lets a request leave the entry implicit, or name a
+# custom entry that a given model file does not define (then build_model is used).
+function resolve_entry(mod, requested)
+    for name in (requested, "build_model")
+        name === nothing && continue
+        sym = Symbol(name)
+        # The model was just include'd, so its bindings live in a newer world than
+        # this frame; resolve them in the latest world to avoid a Julia 1.12
+        # world-age warning on the access.
+        Base.invokelatest(isdefined, mod, sym) && return Base.invokelatest(getfield, mod, sym)
+    end
+    error("model file defines no entry function (looked for $(requested) and build_model)")
+end
+
+# Runs one request end to end. Returns {"ok": true, "provenance": ...} or
+# {"ok": false, "error": ..., "stage": ...}; never throws.
+function handle_request(request)
+    out = request["out"]
+    mode = get(request, "mode", "fit")
+    backend = get(get(request, "backend", Dict()), "id", "turing")
+    stage = "compile"
+    warnings = String[]
+    try
+        checkpointing = haskey(request, "checkpoint_dir") || haskey(request, "resume_from")
+        chain_selection = get(request, "chain_selection", nothing)
+        if checkpointing
+            sampler = request["sampler"]
+            mode == "fit" && backend in ("turing", "juliabugs") &&
+                get(sampler, "algorithm", "NUTS") == "NUTS" ||
+                error("checkpoints currently support Turing and JuliaBUGS NUTS fits only")
+            get(sampler, "parallel", "serial") != "distributed" ||
+                error("distributed sampling cannot write checkpoints")
+            Int(get(sampler, "thin", 1)) == 1 || error("checkpoint fits require thin = 1")
+            if haskey(request, "resume_from")
+                Int(get(sampler, "chains", 1)) == 1 ||
+                    error("resume one chain at a time")
+            end
+        end
+        if chain_selection !== nothing
+            mode == "fit" && backend in ("turing", "juliabugs") && haskey(request, "checkpoint_dir") &&
+                !haskey(request, "resume_from") && Int(get(request["sampler"], "chains", 1)) == 1 ||
+                error("chain selection requires one checkpointed NUTS fit")
+            index = Int(chain_selection["index"])
+            count = Int(chain_selection["count"])
+            count > 0 && 0 <= index < count || error("invalid chain selection")
+            chain_selection = Dict("index" => index, "count" => count)
+        end
+        Random.seed!(Int(request["seed"]))
+        rng = StableRNG(Int(request["seed"]))
+        modelmod = load_model_module(request["model"]["file"]; checkpoint = checkpointing)
+        entry = resolve_entry(modelmod, get(request["model"], "entry", nothing))
+
+        wire = if mode == "observed"
+            if backend == "juliabugs"
+                model = Base.invokelatest(entry, bugs_namedtuple(request["data"]))
+                stage = "observed"
+                Base.invokelatest(observed_bugs, model)
+            else
+                data = ModelData(to_namedtuple(request["data"]))
+                model = Base.invokelatest(entry, data)
+                model = Base.invokelatest(condition_on_data, model, data)
+                stage = "load_samples"
+                chn = Base.invokelatest(wire_to_vnchain, JSON.parsefile(request["samples"]), model)
+                stage = "observed"
+                Base.invokelatest(observed_turing, model, chn)
+            end
+        elseif mode == "loglik"
+            if backend == "juliabugs"
+                model = Base.invokelatest(entry, bugs_namedtuple(request["data"]))
+                stage = "load_samples"
+                posterior = JSON.parsefile(request["samples"])
+                stage = "loglik"
+                Base.invokelatest(loglik_bugs, model, posterior)
+            else
+                data = ModelData(to_namedtuple(request["data"]))
+                model = Base.invokelatest(entry, data)
+                model = Base.invokelatest(condition_on_data, model, data)
+                stage = "load_samples"
+                chn = Base.invokelatest(wire_to_vnchain, JSON.parsefile(request["samples"]), model)
+                stage = "loglik"
+                pll = Base.invokelatest(Turing.DynamicPPL.pointwise_loglikelihoods, model, chn)
+                isempty(FlexiChains.parameters(pll)) &&
+                    error("the model has no observed variables to compute a log-likelihood for")
+                vnchain_to_wire(pll)
+            end
+        elseif mode == "predict"
+            if backend == "juliabugs"
+                model = Base.invokelatest(entry, bugs_namedtuple(request["data"]))
+                stage = "load_samples"
+                posterior = JSON.parsefile(request["samples"])
+                stage = "predict"
+                Base.invokelatest(predict_bugs, model, posterior, request["predict"]["targets"], rng)
+            else
+                model = Base.invokelatest(entry, ModelData(to_namedtuple(request["data"])))
+                stage = "load_samples"
+                posterior = JSON.parsefile(request["samples"])
+                targets = request["predict"]["targets"]
+                is_target(n) = any(t -> n == t || startswith(n, t * "["), targets)
+                given = Set(filter!(!is_target, posterior["name_map"]["parameters"]))
+                rchn = Base.invokelatest(wire_to_vnchain, posterior, model)
+                stage = "predict"
+                pp = Base.invokelatest(predict, rng, model, rchn; include_all = false)
+                pp = drop_given(pp, given)
+                isempty(FlexiChains.parameters(pp)) &&
+                    error("no variables predicted; check that [predict].targets name unconditioned outcomes")
+                vnchain_to_wire(pp; keep = !in(given))
+            end
+        else
+            data = backend == "juliabugs" ? bugs_namedtuple(request["data"]) : ModelData(to_namedtuple(request["data"]))
+            parallel = get(request["sampler"], "parallel", "serial")
+            chains = Int(get(request["sampler"], "chains", 4))
+            if parallel == "distributed" && backend != "juliabugs"
+                # Every process needs the model's definitions under the same
+                # names; the module-per-request isolation gives way to Main.
+                stage = "distribute"
+                Base.invokelatest(setup_distributed, chains, request["model"]["file"])
+                modelmod = Main
+                entry = resolve_entry(Main, get(request["model"], "entry", nothing))
+            end
+            sampler_conf = apply_model_defaults(request["sampler"], modelmod)
+            draws = Int(request["sampler"]["draws"])
+            stage = "sample"
+            if backend == "juliabugs"
+                stage = "compile"
+                model = Base.invokelatest(build_bugs_model, entry, data, sampler_conf)
+                stage = "sample"
+                chn = if get(sampler_conf, "algorithm", "NUTS") == "Prior"
+                    Base.invokelatest(sample_bugs_prior, model, draws, chains, rng)
+                else
+                    model = Base.invokelatest(
+                        prepare_bugs_model, model, sampler_conf,
+                        get(request["model"], "evaluation_mode", nothing),
+                    )
+                    sampler = Base.invokelatest(build_bugs_sampler, sampler_conf, model)
+                    warmup = Int(get(sampler_conf, "warmup", 1000))
+                    threads = parallel == "threads"
+                    identity = checkpointing ? checkpoint_identity(request) : nothing
+                    resumed = haskey(request, "resume_from") ?
+                        Base.invokelatest(read_checkpoint, request, identity) : nothing
+                    checkpoint = haskey(request, "checkpoint_dir") ?
+                        checkpoint_writer(
+                            request["checkpoint_dir"], identity;
+                            offset = resumed === nothing ? 0 : resumed["iteration"],
+                            chain_base = resumed !== nothing ? resumed["chain"] :
+                                chain_selection === nothing ? 0 : chain_selection["index"],
+                        ) : nothing
+                    # Reconstruction reads the plain BUGSModel; a gradient sampler runs wrapped.
+                    cb = (get(request, "stream_draws", false) || checkpoint !== nothing) ?
+                        bugs_draw_streamer(
+                            base_bugs(model), sampler, draws,
+                            Int(get(request, "draw_batch_size", 25)), chains;
+                            keep = bugs_column_filter(request, model),
+                            report_progress = threads, checkpoint, resume = resumed,
+                            chain_base = resumed !== nothing ? resumed["chain"] :
+                                chain_selection === nothing ? 0 : chain_selection["index"],
+                        ) : nothing
+                    Base.invokelatest(
+                        sample_bugs, model, sampler, warmup, draws, chains, rng;
+                        callback = cb, thin = Int(get(request["sampler"], "thin", 1)), threads,
+                        resume = resumed, chain_selection,
+                        initial_params = Base.invokelatest(
+                            bugs_initial_params, model, sampler_conf,
+                        ),
+                    )
+                end
+                vnchain_to_wire(chn; keep = bugs_column_filter(request, model))
+            else
+                sampler, warmup = build_sampler(sampler_conf, modelmod)
+                identity = checkpointing ? checkpoint_identity(request) : nothing
+                # Deserialization reads the model module and its new function bindings.
+                resumed = haskey(request, "resume_from") ?
+                    Base.invokelatest(read_checkpoint, request, identity) : nothing
+                checkpoint = haskey(request, "checkpoint_dir") ?
+                    checkpoint_writer(
+                        request["checkpoint_dir"], identity;
+                        offset = resumed === nothing ? 0 : resumed["iteration"],
+                        chain_base = resumed !== nothing ? resumed["chain"] :
+                            chain_selection === nothing ? 0 : chain_selection["index"],
+                    ) : nothing
+                warmup_offset = resumed !== nothing && get(resumed, "phase", nothing) == "warmup" ?
+                    resumed["warmup_iteration"] : 0
+                visible_warmup = if resumed === nothing
+                    checkpoint === nothing ? 0 : warmup
+                elseif warmup_offset > 0
+                    warmup - warmup_offset
+                else
+                    0
+                end
+                warmup_checkpoint = checkpoint !== nothing && visible_warmup > 0 ?
+                    checkpoint_writer(
+                        request["checkpoint_dir"], identity;
+                        chain_base = resumed !== nothing ? resumed["chain"] :
+                            chain_selection === nothing ? 0 : chain_selection["index"],
+                        offset = warmup_offset,
+                        phase = "warmup",
+                    ) : nothing
+                cb = (get(request, "stream_draws", false) || checkpoint !== nothing) && parallel != "distributed" ?
+                    draw_streamer(
+                        draws, Int(get(request, "draw_batch_size", 25)), chains;
+                        report_progress = parallel == "threads", checkpoint,
+                        chain_base = resumed !== nothing ? resumed["chain"] :
+                            chain_selection === nothing ? 0 : chain_selection["index"],
+                        iteration_offset = resumed === nothing ? 0 : resumed["iteration"],
+                        seq_offset = resumed === nothing ? 0 : resumed["next_seq"],
+                        warmup = visible_warmup, warmup_offset, total_warmup = warmup,
+                        warmup_checkpoint,
+                    ) : nothing
+                extra = sampling_kwargs(request["sampler"], warmup, chains)
+                if resumed !== nothing
+                    extra = (; (k => v for (k, v) in pairs(extra) if k != :initial_params)...)
+                end
+                chn = Base.invokelatest(
+                    build_and_sample, entry, data, sampler, draws, chains, rng;
+                    callback = cb, extra, parallel, resume = resumed, chain_selection,
+                    visible_warmup, total_warmup = warmup, warnings,
+                )
+                vnchain_to_wire(chn; drop_initial = visible_warmup)
+            end
+        end
+
+        stage = "write"
+        tmp = out * ".tmp"
+        open(tmp, "w") do io
+            JSON.print(io, wire)
+        end
+        mv(tmp, out; force = true)
+
+        return Dict("ok" => true, "provenance" => merge(provenance(), Dict("warnings" => warnings)))
+    catch err
+        return Dict("ok" => false, "error" => sprint(showerror, err), "stage" => stage)
+    end
+end
