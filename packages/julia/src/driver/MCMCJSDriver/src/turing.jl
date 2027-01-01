@@ -255,14 +255,16 @@ end
 # Build the model and sample in one call so both run in the latest world age:
 # the model methods are defined by `include` at runtime, so a plain call from
 # this (older) world would fail with "method too new". invokelatest fixes that.
-# Returns Turing's default chain type, a FlexiChain. With a callback, draws stream.
+# With a callback, draws stream.
 function build_and_sample(
     entry, data, sampler, draws, chains, rng;
     callback = nothing, extra = (;), parallel = "serial", resume = nothing,
     chain_selection = nothing, visible_warmup = 0, total_warmup = 0, warnings = String[],
 )
     model = condition_on_data(entry(data), data)
-    kw = callback === nothing ? extra : merge(extra, (; callback))
+    # Turing before 0.45 defaults to an MCMCChains chain, and 0.50 to no chain at all.
+    kw = merge((; chain_type = FlexiChains.VNChain), extra)
+    callback === nothing || (kw = merge(kw, (; callback)))
     ensemble = parallel == "threads" ? MCMCThreads() :
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
@@ -290,7 +292,6 @@ function build_and_sample(
             Turing.DynamicPPL.check_model(model)
             Turing.AbstractMCMC.mcmcsample(
                 resume["rng"], model, sampler, draws + visible_warmup;
-                chain_type = FlexiChains.VNChain,
                 initial_state = restored_state(resume["state"], model, sampler),
                 nadapts = total_warmup, discard_initial = 0,
                 progress = progress_enabled, kw...,
