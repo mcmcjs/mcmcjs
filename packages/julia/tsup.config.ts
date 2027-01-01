@@ -7,5 +7,9 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   shims: true,
+  // Inline the Julia driver and pinned env as strings, so a single-file binary carries them.
+  esbuildOptions: (options) => {
+    options.loader = { ...options.loader, ".jl": "text", ".toml": "text" };
+  },
   outExtension: ({ format }) => ({ js: format === "cjs" ? ".cjs" : ".js" }),
 });
