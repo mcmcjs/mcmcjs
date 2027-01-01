@@ -252,8 +252,9 @@ Base.haskey(d::ModelData, k::AbstractString) = haskey(getfield(d, :nt), Symbol(k
 Base.keys(d::ModelData) = keys(getfield(d, :nt))
 Base.propertynames(d::ModelData) = propertynames(getfield(d, :nt))
 
-# Lets DynamicPPL's ignored-data check see the data inside ModelData.
-if PROVENANCE_EXT !== nothing
+# Lets DynamicPPL's ignored-data check see the data inside ModelData. The function is
+# internal, so a pinned version without it gives no warning instead of a failed fit.
+if PROVENANCE_EXT !== nothing && isdefined(PROVENANCE_EXT, :_dualize_input)
     PROVENANCE_EXT._dualize_input(d::ModelData) =
         ModelData(map(PROVENANCE_EXT._dualize_input, getfield(d, :nt)))
 end
@@ -519,7 +520,7 @@ function build_and_sample(
             )
         elseif get(resume, "phase", nothing) == "warmup"
             # `sample` checks the model, `mcmcsample` does not.
-            Turing._check_model(model, sampler)
+            Turing.DynamicPPL.check_model(model)
             Turing.AbstractMCMC.mcmcsample(
                 resume["rng"], model, sampler, draws + visible_warmup;
                 chain_type = FlexiChains.VNChain, initial_state = resume["state"],
