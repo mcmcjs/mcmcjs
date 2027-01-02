@@ -97,5 +97,11 @@ function Logging.handle_message(
         warning in logger.warnings || push!(logger.warnings, warning)
         return
     end
+    if _module === @__MODULE__() && level >= Logging.Warn
+        lock(logger.lock) do
+            string(message) in logger.warnings || push!(logger.warnings, string(message))
+        end
+        return
+    end
     Logging.handle_message(logger.fallback, level, message, _module, group, id, file, line; kwargs...)
 end

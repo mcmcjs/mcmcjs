@@ -30,6 +30,7 @@ import DimensionalData
 include("progress.jl")
 include("data.jl")
 include("samples.jl")
+include("turing_exact.jl")
 include("turing.jl")
 include("bugs_model.jl")
 include("bugs_joint.jl")

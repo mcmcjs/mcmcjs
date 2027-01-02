@@ -2058,6 +2058,154 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     }
   }, 600_000);
 
+  // Turing models whose MH blocks hold only finite discrete parameters.
+  function discreteSpec(name: string, body: string, y: number[], blocks: string[][], draws = 1000) {
+    const path = join(dir, `${name}.jl`);
+    writeFileSync(
+      path,
+      `using Turing\n@model function build_model(data)\n    y = data["y"]\n${body}\nend\n`,
+    );
+    return {
+      ...tableSpec(name, {
+        ...tableSampler,
+        algorithm: "Gibbs",
+        draws,
+        blocks: blocks.map((variables) => ({
+          variables,
+          algorithm: variables[0] === "w" ? "NUTS" : "MH",
+          adapt_delta: 0.8,
+        })),
+      }),
+      model: { kind: "file", path, entry: "build_model" },
+      modelPath: path,
+      data: { y },
+    } as ResolvedSpec;
+  }
+
+  // g decides the range of h, so neither can change on its own. The expected means come
+  // from summing over every label of the mixture and integrating over its weight.
+  it("draws the discrete parameters of a Turing model from their exact distribution", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const result = await runFit(
+      discreteSpec(
+        "turing_discrete",
+        `    w ~ Beta(1, 1)
+    z ~ filldist(Categorical([w, 1 - w]), length(y))
+    for i in eachindex(y)
+        y[i] ~ Normal([-1.0, 2.0][z[i]], 1)
+    end
+    g ~ Bernoulli(0.5)
+    h ~ DiscreteUniform(g ? 3 : 1, g ? 4 : 2)
+    2.6 ~ Normal(h, 1)`,
+        [-1.2, -0.5, 0.6, 1.9, 2.4, 0.4, 3.0, -2.0],
+        [["w"], ["z"], ["g"], ["h"]],
+      ),
+      { command: env.command, args: env.args },
+      io("turing_discrete"),
+    );
+    expect(result.status, result.status === "error" ? result.error : "").toBe("ok");
+    const samples = parseSamples(readFileSync(join(dir, "turing_discrete.samples.json"), "utf8"));
+    const expected = { w: 0.494, "z[3]": 1.572, "z[6]": 1.44, g: 0.538, h: 2.579 };
+    for (const [name, mean] of Object.entries(expected)) {
+      const draws = [0, 1].flatMap((chain) => Array.from(chainView(samples, name, chain)));
+      const found = draws.reduce((a, b) => a + b, 0) / draws.length;
+      expect(Math.abs(found - mean), name).toBeLessThan(0.08);
+    }
+  }, 600_000);
+
+  // Each z and c has a term of its own inside an `if`, and v exists only when k is 7.
+  it("handles terms and discrete parameters that only some values reach", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const result = await runFit(
+      discreteSpec(
+        "turing_branches",
+        `    z ~ filldist(Bernoulli(0.5), 16)
+    for i in 1:16
+        if z[i]
+            Turing.@addlogprob! 1.0
+        end
+    end
+    k ~ DiscreteUniform(1, 40)
+    if k == 7
+        v ~ Bernoulli(0.5)
+    end
+    c ~ filldist(Categorical([0.3, 0.3, 0.4]), 16)
+    y[1] ~ Normal(k, 5)
+    for i in 1:16
+        if c[i] == 1
+            Turing.@addlogprob! -Inf
+        end
+    end`,
+        [7],
+        [["z"], ["c"], ["k", "v"]],
+      ),
+      { command: env.command, args: env.args },
+      io("turing_branches"),
+    );
+    expect(result.status, result.status === "error" ? result.error : "").toBe("ok");
+    const samples = parseSamples(readFileSync(join(dir, "turing_branches.samples.json"), "utf8"));
+    const mean = (name: string) => {
+      const draws = [0, 1].flatMap((chain) => Array.from(chainView(samples, name, chain)));
+      return draws.reduce((a, b) => a + b, 0) / draws.length;
+    };
+    expect(Math.abs(mean("z[1]") - 0.731)).toBeLessThan(0.05);
+    expect(Math.abs(mean("c[1]") - 2.571)).toBeLessThan(0.05);
+    expect(Math.abs(mean("k") - 7.947)).toBeLessThan(1);
+  }, 600_000);
+
+  // a[i] and b[i] must agree, and each one's half of that shows in a different observation.
+  it("moves pairs of discrete parameters whose link is split over two observations", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const pairs = 150;
+    const result = await runFit(
+      discreteSpec(
+        "turing_split_links",
+        `    a ~ filldist(Bernoulli(0.5), ${pairs})
+    b ~ filldist(Bernoulli(0.5), ${pairs})
+    for i in 1:${pairs}
+        y[i] ~ Uniform(0, a[i] && !b[i] ? 0.1 : 1.0)
+        y[${pairs} + i] ~ Uniform(0, b[i] && !a[i] ? 0.1 : 1.0)
+    end`,
+        Array(2 * pairs).fill(0.5),
+        [["a"], ["b"]],
+        100,
+      ),
+      { command: env.command, args: env.args },
+      io("turing_split_links"),
+    );
+    expect(result.status, result.status === "error" ? result.error : "").toBe("ok");
+    const samples = parseSamples(
+      readFileSync(join(dir, "turing_split_links.samples.json"), "utf8"),
+    );
+    for (let i = 1; i <= pairs; i++) {
+      for (const chain of [0, 1]) {
+        expect(new Set(chainView(samples, `a[${i}]`, chain)).size, `a[${i}]`).toBe(2);
+      }
+    }
+  }, 600_000);
+
+  it("refuses discrete parameters that are too connected to draw together", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const result = await runFit(
+      discreteSpec(
+        "turing_states",
+        `    z = Vector{Int}(undef, length(y))
+    for t in eachindex(y)
+        z[t] ~ Categorical(t == 1 || z[t - 1] == 1 ? [0.8, 0.2] : [0.3, 0.7])
+        y[t] ~ Normal(z[t], 1)
+    end`,
+        Array.from({ length: 20 }, (_, t) => 1 + (t % 2)),
+        [["z"]],
+      ),
+      { command: env.command, args: env.args },
+      io("turing_states"),
+    );
+    expect(result.status).toBe("error");
+    expect(result.status === "error" ? result.error : "").toMatch(
+      /z\[1\], z\[2\], z\[3\] and 17 more depend on each other .* use PG/,
+    );
+  }, 600_000);
+
   it("runs the particle samplers (SMC keeps every draw, PG discards warmup)", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const smc = await runFit(

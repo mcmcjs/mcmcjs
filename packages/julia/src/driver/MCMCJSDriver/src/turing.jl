@@ -263,6 +263,7 @@ function build_and_sample(
     before_sampling = Returns(nothing),
 )
     model = condition_on_data(entry(data), data)
+    sampler = draw_discrete_exactly(sampler, model, get(extra, :discard_initial, 0))
     # Turing before 0.45 defaults to an MCMCChains chain, and 0.50 to no chain at all.
     kw = merge((; chain_type = FlexiChains.VNChain), extra)
     callback === nothing || (kw = merge(kw, (; callback)))
@@ -270,7 +271,7 @@ function build_and_sample(
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
     before_sampling()
-    return Logging.with_logger(JSONProgressLogger(warnings)) do
+    chn = Logging.with_logger(JSONProgressLogger(warnings)) do
         if chain_selection !== nothing
             seeds = rand(rng, UInt, chain_selection["count"])
             Random.seed!(rng, seeds[chain_selection["index"] + 1])
@@ -307,6 +308,9 @@ function build_and_sample(
             )
         end
     end
+    stuck = stuck_discrete_warning(sampler, chn)
+    stuck === nothing || push!(warnings, stuck)
+    return chn
 end
 
 # Distributed chains need the model's definitions on every process: workers load
