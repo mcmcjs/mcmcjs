@@ -58,3 +58,7 @@ jobs:
           MCMC_E2E: "1"
           TESTS: ${{ matrix.tests }}
         run: pnpm exec vitest run packages/julia/test/e2e.test.ts --reporter=verbose --sequence.concurrent --maxConcurrency=2 -t "$TESTS"
+      # An older Turing brings the oldest JuliaBUGS that the driver has to load beside.
+      - name: Fit the demo model with an older Turing
+        if: github.event_name != 'pull_request' && matrix.suite == 'turing'
+        run: node packages/cli/dist/index.js run "$RUNNER_TEMP/demo/model.jl" --seed 1 --package Turing=0.45

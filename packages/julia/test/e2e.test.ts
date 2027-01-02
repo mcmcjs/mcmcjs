@@ -2472,6 +2472,45 @@ build_model(data) = JuliaBUGS.compile(model_def, data)
     }
   }, 900_000);
 
+  it("refuses the samplers that would never move the count", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "count_bugs.jl");
+    writeFileSync(
+      path,
+      `import JuliaBUGS
+
+const model_def = JuliaBUGS.@bugs begin
+    n ~ dpois(4)
+    y ~ dnorm(n, 1)
+end
+
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    );
+    const samplers: ResolvedSpec["sampler"][] = [
+      { ...nuts(), algorithm: "Slice", slice_width: 1.0 },
+      { ...nuts(), algorithm: "HMC", step_size: 0.05, leapfrog_steps: 5 },
+    ];
+    for (const sampler of samplers) {
+      const result = await runFit(
+        {
+          ...mixtureSpec({ ...sampler, initial_params: { n: 5 } }),
+          model: { kind: "file", path, entry: "build_model" },
+          modelPath: path,
+          data: { y: 5 },
+        },
+        { command: env.command, args: env.args },
+        {
+          spawn: createFitRunner(),
+          projectDir: env.projectDir,
+          outPath: join(dir, "count.samples.json"),
+        },
+      );
+      expect(result.status).toBe("error");
+      expect(result.error).toContain(`${sampler.algorithm} cannot move discrete parameters (n)`);
+    }
+  }, 900_000);
+
   it("draws a long chain of states whole, and splits one draw that grows too costly", async () => {
     const program = (body: string) => `import JuliaBUGS
 
