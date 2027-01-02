@@ -70,6 +70,8 @@ function handle_request(request; loaded = nothing, before_sampling = Returns(not
     backend = get(get(request, "backend", Dict()), "id", "turing")
     stage = "compile"
     warnings = String[]
+    # Chains that share this process each count their own batches.
+    loaded === nothing && empty!(SENT_BATCHES)
     try
         checkpointing = haskey(request, "checkpoint_dir") || haskey(request, "resume_from")
         chain_selection = get(request, "chain_selection", nothing)
@@ -286,7 +288,9 @@ function handle_request(request; loaded = nothing, before_sampling = Returns(not
         end
         mv(tmp, out; force = true)
 
-        return Dict("ok" => true, "provenance" => merge(provenance(), Dict("warnings" => warnings)))
+        sent = lock(() -> copy(SENT_BATCHES), PROGRESS_IO_LOCK)
+        details = Dict("warnings" => warnings, "draw_batches" => sent)
+        return Dict("ok" => true, "provenance" => merge(provenance(), details))
     catch err
         return Dict("ok" => false, "error" => sprint(showerror, err), "stage" => stage)
     end

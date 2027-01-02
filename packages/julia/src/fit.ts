@@ -191,11 +191,13 @@ export function finalizeOkFit(
   };
 }
 
-/** Whether a stdout line is the driver's own record, not model output. */
-function isDriverRecord(line: string): boolean {
+/** The driver's own record on a stdout line; undefined for model output. */
+function driverRecord(line: string): Record<string, unknown> | undefined {
   const record = line.startsWith("{") ? lastJsonLine(line) : undefined;
-  if (record === undefined) return false;
-  return record.mcmcjs === "chain" || ("julia_version" in record && "manifest_sha256" in record);
+  if (record === undefined) return undefined;
+  const ours =
+    record.mcmcjs === "chain" || ("julia_version" in record && "manifest_sha256" in record);
+  return ours ? record : undefined;
 }
 
 function requireCheckpointScope(io: Pick<FitIo, "checkpointScopeSha256">): void {
@@ -204,14 +206,67 @@ function requireCheckpointScope(io: Pick<FitIo, "checkpointScopeSha256">): void 
   }
 }
 
+/** Counts the draw batches that reach `onDraws`, to compare with what the driver sent. */
+function countBatches(onDraws: FitIo["onDraws"]) {
+  const received = new Map<number, number>();
+  return {
+    onDraws:
+      onDraws &&
+      ((batch: DrawBatch) => {
+        received.set(batch.chain, (received.get(batch.chain) ?? 0) + 1);
+        return onDraws(batch);
+      }),
+    /** Turns an "ok" into an error when a batch of one of these chains is missing. */
+    check(result: FitResult, provenance?: Record<string, unknown>, only?: number): FitResult {
+      if (!onDraws || result.status !== "ok") return result;
+      const sent = Object.entries((provenance?.draw_batches ?? {}) as Record<string, number>);
+      for (const [name, count] of sent) {
+        const chain = Number(name);
+        const missing = count - (received.get(chain) ?? 0);
+        if (missing === 0 || (only !== undefined && chain !== only)) continue;
+        const { runtimeRequested, runtimeActual, elapsedMs } = result;
+        const error =
+          `chain ${chain}: ${missing} of ${count} streamed draw batches did not arrive. ` +
+          `The samples file is complete: ${result.samplesFile}`;
+        return {
+          status: "error",
+          runtimeRequested,
+          runtimeActual,
+          elapsedMs,
+          stage: "sample",
+          error,
+        };
+      }
+      return result;
+    },
+  };
+}
+
 /** Runs the one-shot Julia driver on one request. */
 async function spawnDriver(
   spec: ResolvedSpec,
   resolved: { command: string; args: string[] },
   io: Omit<FitIo, "outPath">,
   request: Record<string, unknown>,
-): ReturnType<FitRunner> {
-  const { onLog } = io;
+): Promise<Awaited<ReturnType<FitRunner>> & { records: Record<string, unknown>[] }> {
+  // Read as they arrive, because the captured stdout is cut off when a model prints a lot.
+  const records: Record<string, unknown>[] = [];
+  let blank = false;
+  const onLog = (line: string, stream: "stdout" | "stderr") => {
+    if (stream === "stdout") {
+      const held = blank;
+      blank = line === "";
+      const record = driverRecord(line);
+      if (record) {
+        records.push(record);
+        return;
+      }
+      // The empty line before a record comes from the driver, not from the model.
+      if (held) io.onLog?.("", stream);
+      if (blank) return;
+    }
+    io.onLog?.(line, stream);
+  };
   const ownTmp = io.tmpDir === undefined;
   const tmp = io.tmpDir ?? makeRequestDir("fit");
   const requestPath = join(tmp, "request.json");
@@ -225,13 +280,19 @@ async function spawnDriver(
     requestPath,
   ];
   try {
-    return await io.spawn(resolved.command, args, {
+    const ended = await io.spawn(resolved.command, args, {
       onProgress: io.onProgress,
       onDraws: io.onDraws,
       onWarmupCheckpoint: io.onWarmupCheckpoint,
-      onLog: onLog && ((line, stream) => void (isDriverRecord(line) || onLog(line, stream))),
+      onLog,
       signal: io.signal,
     });
+    // A runner that calls no `onLog` still returns what was printed.
+    for (const line of records.length === 0 ? ended.stdout.split("\n") : []) {
+      const record = driverRecord(line);
+      if (record) records.push(record);
+    }
+    return { ...ended, records };
   } finally {
     if (ownTmp) rmSync(tmp, { recursive: true, force: true });
   }
@@ -288,7 +349,13 @@ export async function runFit(
     resumeSha256: io.resumeSha256,
     chainSelection: io.chainSelection,
   });
-  const { stdout, stderr, code, cancelled } = await spawnDriver(spec, resolved, io, request);
+  const batches = countBatches(io.onDraws);
+  const { records, stderr, code, cancelled } = await spawnDriver(
+    spec,
+    resolved,
+    { ...io, onDraws: batches.onDraws },
+    request,
+  );
   const elapsedMs = Math.round(performance.now() - start);
 
   if (cancelled) {
@@ -299,7 +366,9 @@ export async function runFit(
     return { status: "error", runtimeRequested, elapsedMs, ...driverFailure(stderr, code) };
   }
 
-  return finalizeOkFit(spec, resolved, io, lastJsonLine(stdout), startedAt, elapsedMs);
+  const provenance = records.at(-1);
+  const result = finalizeOkFit(spec, resolved, io, provenance, startedAt, elapsedMs);
+  return batches.check(result, provenance);
 }
 
 /**
@@ -363,7 +432,9 @@ export async function runChains(
     checkpointDir: io.checkpointDir,
     checkpointScopeSha256: io.checkpointScopeSha256,
   });
-  const { stdout, stderr, code, cancelled } = await spawnDriver(spec, resolved, io, {
+  const batches = countBatches(io.onDraws);
+  const counted = { ...io, onDraws: batches.onDraws };
+  const { records, stderr, code, cancelled } = await spawnDriver(spec, resolved, counted, {
     ...shared,
     chains: chains.map((run, i) => ({
       chain: run.chain,
@@ -377,20 +448,16 @@ export async function runChains(
   const elapsedMs = Math.round(performance.now() - start);
 
   const ended = new Map<number, Record<string, unknown>>();
-  for (const line of stdout.split("\n")) {
-    const record = isDriverRecord(line) ? lastJsonLine(line) : undefined;
-    if (record?.mcmcjs === "chain") ended.set(Number(record.chain), record);
-  }
+  for (const record of records) ended.set(Number(record.chain), record);
   return chains.map((run, i): ChainResult => {
     const { chain, outPath } = run;
     const record = ended.get(chain);
     if (record?.ok) {
       const provenance = record.provenance as Record<string, unknown>;
       const fit = { outPath, dataFile: io.dataFile, dataSha256: io.dataSha256 };
-      return {
-        chain,
-        ...finalizeOkFit(specs[i] ?? spec, resolved, fit, provenance, startedAt, elapsedMs),
-      };
+      const own = specs[i] ?? spec;
+      const result = finalizeOkFit(own, resolved, fit, provenance, startedAt, elapsedMs);
+      return { chain, ...batches.check(result, provenance, chain) };
     }
     if (record) {
       const failure = { stage: toStage(record.stage), error: String(record.error) };

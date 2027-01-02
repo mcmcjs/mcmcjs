@@ -50,7 +50,11 @@ describe("runFit", () => {
     const warnings = ["the model samples y"];
     const spawn: FitRunner = async () => {
       writeFileSync(outPath, SAMPLES);
-      return { stdout: JSON.stringify({ julia_version: "1.12.6", warnings }), stderr: "", code: 0 };
+      return {
+        stdout: JSON.stringify({ ...JSON.parse(PROVENANCE), warnings }),
+        stderr: "",
+        code: 0,
+      };
     };
     const result = await runFit(
       spec(),
@@ -160,10 +164,13 @@ describe("runFit", () => {
     const spawn: FitRunner = async (_command, _args, opts) => {
       opts?.onLog?.("iteration 1", "stdout");
       opts?.onLog?.('{"loss":2}', "stdout");
+      opts?.onLog?.("", "stdout");
+      opts?.onLog?.("", "stdout");
       opts?.onLog?.(PROVENANCE.trim(), "stdout");
       opts?.onLog?.("a warning", "stderr");
       writeFileSync(outPath, SAMPLES);
-      return { stdout: PROVENANCE, stderr: "", code: 0 };
+      // The captured stdout can be cut off before the record.
+      return { stdout: "iteration 1\n", stderr: "", code: 0 };
     };
     const seen: string[] = [];
     const result = await runFit(
@@ -177,7 +184,30 @@ describe("runFit", () => {
       },
     );
     expect(result.status).toBe("ok");
-    expect(seen).toEqual(["stdout: iteration 1", 'stdout: {"loss":2}', "stderr: a warning"]);
+    expect(result.runtimeActual).toBe("1.12.6");
+    // Of the two empty lines, the model printed the first and the driver the second.
+    expect(seen).toEqual([
+      "stdout: iteration 1",
+      'stdout: {"loss":2}',
+      "stdout: ",
+      "stderr: a warning",
+    ]);
+  });
+
+  it("fails when a streamed draw batch did not arrive", async () => {
+    const outPath = out();
+    const sent = { ...JSON.parse(PROVENANCE), draw_batches: { 0: 2 } };
+    const spawn: FitRunner = async (_command, _args, opts) => {
+      await opts?.onDraws?.({ chain: 0, seq: 1, iteration: 2, draws: { mu: [0.2] } });
+      writeFileSync(outPath, SAMPLES);
+      return { stdout: JSON.stringify(sent), stderr: "", code: 0 };
+    };
+    const julia = { command: "/bin/julia", args: [] };
+    const io = { spawn, projectDir: "/proj", outPath };
+    const result = await runFit(spec(), julia, { ...io, onDraws: () => {} });
+    expect(result).toMatchObject({ status: "error", stage: "sample" });
+    expect(result.error).toContain("chain 0: 1 of 2 streamed draw batches did not arrive");
+    expect((await runFit(spec(), julia, io)).status).toBe("ok");
   });
 
   it("rejects a resume without a trusted checksum", async () => {

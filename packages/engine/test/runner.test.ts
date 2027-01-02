@@ -233,6 +233,22 @@ describe("createFitRunner (streaming)", () => {
     expect(result.stdout).toBe(line);
   });
 
+  it("finds a record that follows text printed without a newline", async () => {
+    const script = `
+      const batch = '{"mcmcjs":"draws","chain":0,"seq":0,"iteration":1,"draws":{"mu":[0.1]}}';
+      const progress = '{"mcmcjs":"progress","chain":1,"of":1,"fraction":1,"done":true}';
+      process.stderr.write('50% {"a":1} ' + batch + '\\n...' + progress + '\\n');`;
+    const batches: DrawBatch[] = [];
+    const progress: FitProgress[] = [];
+    const result = await createFitRunner()(process.execPath, ["-e", script], {
+      onDraws: (batch) => batches.push(batch),
+      onProgress: (update) => progress.push(update),
+    });
+    expect(batches.map((batch) => batch.draws)).toEqual([{ mu: [0.1] }]);
+    expect(progress.map((update) => update.done)).toEqual([true]);
+    expect(result.stderr).toBe('50% {"a":1} \n...\n');
+  });
+
   it("routes draw-batch lines to onDraws and keeps them out of stderr", async () => {
     const script = [
       'process.stderr.write(\'{"mcmcjs":"draws","chain":0,"seq":0,"iteration":2,"draws":{"mu":[0.1,0.2]}}\\n\');',

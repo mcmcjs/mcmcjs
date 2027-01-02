@@ -240,6 +240,22 @@ export function parseWarmupCheckpointLine(line: string): WarmupCheckpoint | unde
   };
 }
 
+/**
+ * Splits a line into the text a model printed without a newline and the mcmcjs record
+ * that follows it. Undefined when the line holds no such record.
+ */
+function splitPrintedText(line: string): { text: string; record: string } | undefined {
+  if (!line.includes('"mcmcjs"')) return undefined;
+  for (let at = line.indexOf("{", 1); at !== -1; at = line.indexOf("{", at + 1)) {
+    const record = line.slice(at);
+    try {
+      const doc = JSON.parse(record);
+      if ("mcmcjs" in doc) return { text: line.slice(0, at), record };
+    } catch {}
+  }
+  return undefined;
+}
+
 const MAX_CAPTURE = 64 * 1024 * 1024;
 
 /**
@@ -297,22 +313,29 @@ export function createFitRunner(timeoutMs = 30 * 60_000): FitRunner {
         killTree(child);
       }, opts?.timeoutMs ?? timeoutMs);
 
-      const takeLine = async (line: string) => {
+      const takeRecord = async (line: string): Promise<boolean> => {
         const progress = parseProgressLine(line);
         if (progress) {
           opts?.onProgress?.(progress);
-          return;
+          return true;
         }
         const batch = parseDrawBatchLine(line);
         if (batch) {
           await opts?.onDraws?.(batch);
-          return;
+          return true;
         }
         const warmup = parseWarmupCheckpointLine(line);
         if (warmup) {
           await opts?.onWarmupCheckpoint?.(warmup);
-          return;
+          return true;
         }
+        return false;
+      };
+
+      const takeLine = async (raw: string) => {
+        if (await takeRecord(raw)) return;
+        const split = splitPrintedText(raw);
+        const line = split && (await takeRecord(split.record)) ? split.text : raw;
         opts?.onLog?.(line, "stderr");
         if (stderr.length < MAX_CAPTURE) stderr += `${line}\n`;
       };
@@ -323,7 +346,8 @@ export function createFitRunner(timeoutMs = 30 * 60_000): FitRunner {
       child.stdout.on("data", (chunk: string) => {
         if (stdout.length < MAX_CAPTURE) stdout += chunk;
         if (!opts?.onLog) return;
-        const lines = (stdoutLine + chunk).split("\n");
+        const lines = chunk.split("\n");
+        lines[0] = stdoutLine + lines[0];
         stdoutLine = lines.pop() ?? "";
         for (const line of lines) opts.onLog(line, "stdout");
       });
