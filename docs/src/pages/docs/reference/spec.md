@@ -102,6 +102,11 @@ A model that computes large deterministic arrays at every draw needs this to kee
 
 `algorithm = "Gibbs"` composes per-variable samplers: each `[[sampler.blocks]]` table names the variables it updates and the component that updates them (`NUTS`, `HMC`, `HMCDA`, `MH`, `PG`, or `ESS`), with the same per-algorithm parameters as the top level.
 The classic use is a gradient sampler for continuous parameters and a particle or Metropolis component for the discrete ones.
+On turing, `MH` blocks that hold only discrete variables with at most 5,000 possible values each are drawn exactly from their full conditional, which takes one model evaluation per value of each variable.
+Variables that depend on each other are drawn together, even when they are in different blocks, because states that must agree can only change together.
+When such a group has more than 5,000 combinations of values, as a long chain of hidden states does, the fit stops with an error that names it, and `PG` is the component to use.
+A block that also holds a continuous or unbounded variable, or variables that exist only for some values of the others, keeps the plain `MH` update, which proposes from the prior.
+With Turing older than 0.44, every `MH` block does.
 On juliabugs the components are `NUTS`, `HMC`, `HMCDA`, `MH`, and `Slice`, and the blocks must cover every parameter exactly once.
 One block is one group: a block naming an array variable updates the whole array together.
 A block whose variables all have finite discrete support is drawn exactly from its full conditional, whatever component you name for it, so a vector of categorical states costs nothing to get right.

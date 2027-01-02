@@ -12,6 +12,7 @@ import progress from "./driver/MCMCJSDriver/src/progress.jl";
 import request from "./driver/MCMCJSDriver/src/request.jl";
 import samples from "./driver/MCMCJSDriver/src/samples.jl";
 import turing from "./driver/MCMCJSDriver/src/turing.jl";
+import turingExact from "./driver/MCMCJSDriver/src/turing_exact.jl";
 import worker from "./driver/worker.jl";
 import manifest from "./julia-env/Manifest.toml";
 import project from "./julia-env/Project.toml";
@@ -27,6 +28,7 @@ export const JULIA_ASSETS: Record<string, string> = {
   "MCMCJSDriver/src/data.jl": data,
   "MCMCJSDriver/src/samples.jl": samples,
   "MCMCJSDriver/src/turing.jl": turing,
+  "MCMCJSDriver/src/turing_exact.jl": turingExact,
   "MCMCJSDriver/src/bugs_model.jl": bugsModel,
   "MCMCJSDriver/src/bugs_joint.jl": bugsJoint,
   "MCMCJSDriver/src/bugs_sample.jl": bugsSample,
