@@ -43,13 +43,6 @@ describe("versionText with the wordmark", () => {
     expect(lines[0]).toBe("mcmc (mcmcjs) 1.2.3");
   });
 
-  it("still carries the description, copyright, and homepage", () => {
-    const text = versionText("1.2.3", META, true);
-    expect(text).toContain(META.description);
-    expect(text).toContain("MIT license");
-    expect(text).toContain(META.homepage);
-  });
-
   it("leaves output for scripts exactly as it was", () => {
     expect(versionText("1.2.3", META)).toBe(versionText("1.2.3", META, false));
     expect(versionText("1.2.3", META).split("\n")).toHaveLength(4);

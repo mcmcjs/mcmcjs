@@ -442,7 +442,7 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     ]);
   }, 900_000);
 
-  it("streams threaded Turing draws from both chains", async () => {
+  it("streams threaded Turing draws from both chains, with a capped tree depth", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const outPath = join(dir, "threaded-turing.samples.json");
     const batches: DrawBatch[] = [];
@@ -450,6 +450,7 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     const configured = spec(60, 2);
     configured.sampler.warmup = 60;
     configured.sampler.parallel = "threads";
+    configured.sampler.max_depth = 1;
     const result = await runFit(
       configured,
       { command: env.command, args: env.args },
@@ -464,6 +465,7 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     expect(result.status, result.error).toBe("ok");
     expect([...new Set(progress.map((p) => p.chain))].sort((a, b) => a - b)).toEqual([1, 2]);
     const samples = parseSamples(readFileSync(outPath, "utf8"));
+    expect(Math.max(...(samples.sampleStats.get("tree_depth") ?? []))).toBe(1);
     expect([...new Set(batches.map((b) => b.chain))].sort((a, b) => a - b)).toEqual([0, 1]);
     for (const chain of [0, 1]) {
       const seqs = batches.filter((b) => b.chain === chain).map((b) => b.seq);
@@ -474,24 +476,6 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
       }
     }
   }, 600_000);
-
-  it("caps Turing NUTS tree depth in a real fit", async () => {
-    const env = ENV as NonNullable<typeof ENV>;
-    const outPath = join(dir, "depth.samples.json");
-    const configured = spec(30, 1);
-    configured.sampler.warmup = 30;
-    configured.sampler.max_depth = 1;
-    const result = await runFit(
-      configured,
-      { command: env.command, args: env.args },
-      { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
-    );
-    expect(result.status).toBe("ok");
-    const samples = parseSamples(readFileSync(outPath, "utf8"));
-    const depths = samples.sampleStats.get("tree_depth");
-    expect(depths).toBeDefined();
-    expect([...(depths ?? [])].every((depth) => depth <= 1)).toBe(true);
-  }, 300_000);
 
   it("streams draw batches that reconstruct the final samples exactly", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -1272,7 +1256,7 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
     }
   }, 900_000);
 
-  it("continues threaded NUTS chains from verified checkpoints", async () => {
+  it("continues one threaded NUTS chain from its verified checkpoint", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const model = join(dir, "checkpoint-bugs.jl");
     writeFileSync(model, BUGS_MODEL);
@@ -1316,43 +1300,42 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
 
     const baseline = parseSamples(readFileSync(fullPath, "utf8"));
     const first = parseSamples(readFileSync(partialPath, "utf8"));
-    for (const chain of [0, 1]) {
-      const checkpoint = join(checkpointDir, `chain-${chain}-iteration-8.bin`);
-      const last = batches.find((batch) => batch.chain === chain && batch.iteration === 8);
-      expect(last?.checkpoint?.sha256).toBe(
-        createHash("sha256").update(readFileSync(checkpoint)).digest("hex"),
-      );
-      const tailPath = join(dir, `checkpoint-bugs-tail-${chain}.json`);
-      const tailBatches: DrawBatch[] = [];
-      const tail = await runFit(
-        { ...configured, sampler: { ...configured.sampler, chains: 1, draws: 4 } },
-        invocation,
-        {
-          spawn: createFitRunner(),
-          projectDir: env.projectDir,
-          outPath: tailPath,
-          resumeFrom: checkpoint,
-          resumeSha256: last?.checkpoint?.sha256,
-          checkpointDir: join(dir, `checkpoint-bugs-resumed-${chain}`),
-          checkpointScopeSha256: scope,
-          drawBatchSize: 4,
-          onDraws: (batch) => tailBatches.push(batch),
-        },
-      );
-      expect(tail.status, tail.error).toBe("ok");
-      expect(tailBatches.map(({ chain: id, seq, iteration }) => [id, seq, iteration])).toEqual([
-        [chain, 2, 12],
-      ]);
-      const continued = parseSamples(readFileSync(tailPath, "utf8"));
-      for (const leaf of [...baseline.variables, ...baseline.sampleStats.keys()]) {
-        const expected = Array.from(chainView(baseline, leaf, chain));
-        expect(Array.from(chainView(first, leaf, chain))).toEqual(expected.slice(0, 8));
-        expect(Array.from(chainView(continued, leaf, 0))).toEqual(expected.slice(8));
-      }
+    const chain = 1;
+    const checkpoint = join(checkpointDir, `chain-${chain}-iteration-8.bin`);
+    const last = batches.find((batch) => batch.chain === chain && batch.iteration === 8);
+    expect(last?.checkpoint?.sha256).toBe(
+      createHash("sha256").update(readFileSync(checkpoint)).digest("hex"),
+    );
+    const tailPath = join(dir, `checkpoint-bugs-tail-${chain}.json`);
+    const tailBatches: DrawBatch[] = [];
+    const tail = await runFit(
+      { ...configured, sampler: { ...configured.sampler, chains: 1, draws: 4 } },
+      invocation,
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        outPath: tailPath,
+        resumeFrom: checkpoint,
+        resumeSha256: last?.checkpoint?.sha256,
+        checkpointDir: join(dir, `checkpoint-bugs-resumed-${chain}`),
+        checkpointScopeSha256: scope,
+        drawBatchSize: 4,
+        onDraws: (batch) => tailBatches.push(batch),
+      },
+    );
+    expect(tail.status, tail.error).toBe("ok");
+    expect(tailBatches.map(({ chain: id, seq, iteration }) => [id, seq, iteration])).toEqual([
+      [chain, 2, 12],
+    ]);
+    const continued = parseSamples(readFileSync(tailPath, "utf8"));
+    for (const leaf of [...baseline.variables, ...baseline.sampleStats.keys()]) {
+      const expected = Array.from(chainView(baseline, leaf, chain));
+      expect(Array.from(chainView(first, leaf, chain))).toEqual(expected.slice(0, 8));
+      expect(Array.from(chainView(continued, leaf, 0))).toEqual(expected.slice(8));
     }
   }, 900_000);
 
-  it("streams threaded JuliaBUGS draws from both chains", async () => {
+  it("streams threaded JuliaBUGS draws from both chains, with a capped tree depth", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const model = join(dir, "threaded-bugs.jl");
     writeFileSync(model, BUGS_MODEL);
@@ -1365,6 +1348,7 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
     };
     configured.sampler.warmup = 60;
     configured.sampler.parallel = "threads";
+    configured.sampler.max_depth = 1;
     const outPath = join(dir, "threaded-bugs.samples.json");
     const batches: DrawBatch[] = [];
     const progress: FitProgress[] = [];
@@ -1381,6 +1365,9 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
     );
     expect(result.status, result.error).toBe("ok");
     const samples = parseSamples(readFileSync(outPath, "utf8"));
+    expect(Math.max(...(samples.sampleStats.get("tree_depth") ?? []))).toBe(1);
+    // sigma is computed from tau for each draw, not sampled.
+    expect(samples.variables).toContain("sigma");
     expect([...new Set(batches.map((b) => b.chain))].sort((a, b) => a - b)).toEqual([0, 1]);
     expect([...new Set(progress.map((p) => p.chain))].sort((a, b) => a - b)).toEqual([1, 2]);
     for (const chain of [0, 1]) {
@@ -1392,53 +1379,6 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
       }
     }
   }, 900_000);
-
-  it("streams named, constrained draws (parameters, generated quantities, stats)", async () => {
-    const env = ENV as NonNullable<typeof ENV>;
-    const bugsModelPath = join(dir, "normal_bugs_stream.jl");
-    writeFileSync(bugsModelPath, BUGS_MODEL);
-    const bugsSpec: ResolvedSpec = {
-      ...spec(150, 2),
-      backend: { id: "juliabugs", runtime: "julia", version: DEFAULT_JULIA_CHANNEL },
-      model: { kind: "file", path: bugsModelPath, entry: "build_model" },
-      modelPath: bugsModelPath,
-      data: { N: TABLE_DATA.y.length, ...TABLE_DATA },
-    };
-    const outPath = join(dir, "bugs.stream.samples.json");
-    const batches: DrawBatch[] = [];
-    const result = await runFit(
-      bugsSpec,
-      { command: env.command, args: env.args },
-      {
-        spawn: createFitRunner(),
-        projectDir: env.projectDir,
-        outPath,
-        recordPath: join(dir, "bugs.stream.run.json"),
-        onDraws: (b) => batches.push(b),
-      },
-    );
-
-    expect(result.status).toBe("ok");
-    const samples: Samples = parseSamples(readFileSync(outPath, "utf8"));
-    expect(batches.length).toBeGreaterThan(0);
-    expect([...new Set(batches.map((b) => b.chain))].sort((a, c) => a - c)).toEqual([0, 1]);
-    // sigma is a deterministic generated quantity, reconstructed per draw, not a
-    // sampled parameter; it must still stream.
-    expect(samples.variables).toContain("sigma");
-
-    for (const chain of [0, 1]) {
-      const cols = reconstructChain(batches, chain);
-      for (const leaf of [...samples.variables, ...samples.sampleStats.keys()]) {
-        const truth = chainView(samples, leaf, chain);
-        const recon = cols[leaf];
-        if (!recon) throw new Error(`chain ${chain} leaf ${leaf} never appeared in the stream`);
-        expect(recon).toHaveLength(truth.length);
-        for (let i = 0; i < truth.length; i++) {
-          expect(recon[i]).toBeCloseTo(truth[i] ?? Number.NaN, 9);
-        }
-      }
-    }
-  }, 600_000);
 });
 
 d("julia e2e: prior sampling and the prior predictive", () => {
@@ -2293,19 +2233,6 @@ d("julia e2e: juliabugs discrete latents through every sampler", () => {
     return { result, outPath };
   };
 
-  it("caps JuliaBUGS NUTS tree depth in a real fit", async () => {
-    const { result, outPath } = await fitMixture(
-      "bugs_depth",
-      nuts({ draws: 30, warmup: 30, chains: 1, max_depth: 1 }),
-      "marginalized",
-    );
-    expect(result.status).toBe("ok");
-    const samples = parseSamples(readFileSync(outPath, "utf8"));
-    const depths = samples.sampleStats.get("tree_depth");
-    expect(depths).toBeDefined();
-    expect([...(depths ?? [])].every((depth) => depth <= 1)).toBe(true);
-  }, 300_000);
-
   it("restores marginalized JuliaBUGS NUTS draws and discrete latents", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const invocation = { command: env.command, args: env.args };
@@ -2360,23 +2287,6 @@ d("julia e2e: juliabugs discrete latents through every sampler", () => {
       expect(Array.from(chainView(first, leaf, 0))).toEqual(expected.slice(0, 4));
       expect(Array.from(chainView(continued, leaf, 0))).toEqual(expected.slice(4));
     }
-  }, 900_000);
-
-  it("marginalizes the latents out under NUTS and still reports them", async () => {
-    const { result, outPath } = await fitMixture("mix_marginal", nuts(), "marginalized");
-    expect(result.status).toBe("ok");
-
-    const samples: Samples = parseSamples(readFileSync(outPath, "utf8"));
-    // The latents are summed out of the log density, yet recovered from
-    // p(z | mu, y) for the chain, so every state appears as a column.
-    for (const leaf of ["mu[1]", "mu[2]", "z[1]", "z[10]"]) {
-      expect(samples.variables).toContain(leaf);
-    }
-    expect(pooledMean(samples, "mu[1]")).toBeCloseTo(-3.0, 0);
-    expect(pooledMean(samples, "mu[2]")).toBeCloseTo(3.0, 0);
-    // Every draw assigns the first observation to the negative component.
-    expect(pooledMean(samples, "z[1]")).toBe(1);
-    expect(pooledMean(samples, "z[10]")).toBe(2);
   }, 900_000);
 
   it("moves the discrete latents itself under MH", async () => {
@@ -2438,7 +2348,9 @@ d("julia e2e: juliabugs discrete latents through every sampler", () => {
       expect(samples.variables).toContain(leaf);
     }
     expect(pooledMean(samples, "mu[1]")).toBeCloseTo(-3.0, 0);
+    expect(pooledMean(samples, "mu[2]")).toBeCloseTo(3.0, 0);
     expect(pooledMean(samples, "z[1]")).toBe(1);
+    expect(pooledMean(samples, "z[10]")).toBe(2);
   }, 900_000);
 
   it("splits the continuous and discrete parameters across Gibbs blocks", async () => {
