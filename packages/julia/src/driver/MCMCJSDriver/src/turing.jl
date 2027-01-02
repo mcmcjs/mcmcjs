@@ -263,7 +263,7 @@ function build_and_sample(
     before_sampling = Returns(nothing),
 )
     model = condition_on_data(entry(data), data)
-    sampler = draw_discrete_exactly(sampler, model)
+    sampler = draw_discrete_exactly(sampler, model, get(extra, :discard_initial, 0))
     # Turing before 0.45 defaults to an MCMCChains chain, and 0.50 to no chain at all.
     kw = merge((; chain_type = FlexiChains.VNChain), extra)
     callback === nothing || (kw = merge(kw, (; callback)))

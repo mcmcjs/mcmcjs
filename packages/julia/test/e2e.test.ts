@@ -2113,7 +2113,7 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     }
   }, 600_000);
 
-  // Each label has a term of its own inside an `if`, and v exists only when k is 7.
+  // Each z and c has a term of its own inside an `if`, and v exists only when k is 7.
   it("handles terms and discrete parameters that only some values reach", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const result = await runFit(
@@ -2129,9 +2129,15 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
     if k == 7
         v ~ Bernoulli(0.5)
     end
-    y[1] ~ Normal(k, 5)`,
+    c ~ filldist(Categorical([0.3, 0.3, 0.4]), 16)
+    y[1] ~ Normal(k, 5)
+    for i in 1:16
+        if c[i] == 1
+            Turing.@addlogprob! -Inf
+        end
+    end`,
         [7],
-        [["z"], ["k", "v"]],
+        [["z"], ["c"], ["k", "v"]],
       ),
       { command: env.command, args: env.args },
       io("turing_branches"),
@@ -2143,6 +2149,7 @@ d("julia e2e: Gibbs, particle samplers, external samplers, distributed chains", 
       return draws.reduce((a, b) => a + b, 0) / draws.length;
     };
     expect(Math.abs(mean("z[1]") - 0.731)).toBeLessThan(0.05);
+    expect(Math.abs(mean("c[1]") - 2.571)).toBeLessThan(0.05);
     expect(Math.abs(mean("k") - 7.947)).toBeLessThan(1);
   }, 600_000);
 

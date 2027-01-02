@@ -7,11 +7,14 @@
 #
 # Any grouping leaves the posterior unchanged, but one that misses a dependence can keep a
 # chain where it is. So few enough combinations are drawn together whatever they depend on,
-# the search for dependence goes on during the run, and each draw also proposes new values
-# for all the parameters from their prior, as `MH` does.
+# the search for dependence goes on through the warmup, and each draw also proposes new values
+# for all the parameters from their prior, as `MH` does. The groups stay as they are after the
+# warmup, because groups chosen by where the chain is would pull the draws away from the
+# posterior.
 struct ExactDraw <: Turing.AbstractMCMC.AbstractSampler
     names::Vector{VarName}
     limit::Int
+    warmup::Int
 end
 
 # The most combinations of values one draw may visit, each an evaluation of the model.
@@ -22,6 +25,7 @@ const ONE_GROUP_LIMIT = 64
 
 const LINK_PROBES = 5
 const MAX_PAIRS = 1_000
+const MAX_RESCUES = 5_000
 
 # The values a distribution can take, or `nothing` when they can't be listed.
 finite_values(_) = nothing
@@ -67,10 +71,10 @@ mutable struct Choice
 end
 
 # One evaluation of the model: the value of each discrete parameter, the values each one
-# could take, and every term of the log density, by the variable it belongs to. A term with
-# no variable, such as `@addlogprob!`, has a name only when it is -Inf: the term before it.
-# Parameters in `group` take the values in `path`, which grows as the model reaches them,
-# because the values of one can depend on another.
+# could take, and every term of the log density, by the variable it belongs to, or `nothing`
+# for one with no variable, such as `@addlogprob!`. Parameters in `group` take the values in
+# `path`, which grows as the model reaches them, because the values of one can depend on
+# another.
 mutable struct Evaluation <: Turing.DynamicPPL.AbstractInitStrategy
     sites::Dict{VarName,UnitRange{Int}}
     values::Vector{Any}
@@ -81,7 +85,6 @@ mutable struct Evaluation <: Turing.DynamicPPL.AbstractInitStrategy
     depth::Int
     names::Vector{Any}
     terms::Vector{Float64}
-    last_name::Any
     logp::Float64
     impossible::Int
 end
@@ -89,7 +92,7 @@ end
 function Evaluation(sites, values, group = Int[], path = Choice[])
     return Evaluation(
         sites, copy(values), Vector{Any}(nothing, length(values)), Int[], group, path, 0,
-        Any[], Float64[], nothing, 0.0, 0,
+        Any[], Float64[], 0.0, 0,
     )
 end
 
@@ -122,8 +125,7 @@ function add_term!(run::Evaluation, name, value)
     at = name === nothing ? "a term of the model" : first(name)
     isnan(value) && error("the log density is NaN at $at")
     value == Inf && error("the log density is infinite at $at")
-    name === nothing || (run.last_name = name)
-    push!(run.names, name === nothing && value == -Inf ? (:impossible, run.last_name) : name)
+    push!(run.names, name)
     push!(run.terms, value)
     value == -Inf ? (run.impossible += 1) : (run.logp += value)
     return
@@ -209,12 +211,12 @@ mutable struct ExactDrawState
     sites::Dict{VarName,UnitRange{Int}}
     values::Vector{Any}
     raw::Any
-    # Parameters with the same label are drawn together. Labels only ever merge, and a link
-    # found during a sweep waits for the next one, so the draws settle on fixed groups.
+    # Parameters with the same label are drawn together. Labels only ever merge.
     labels::Vector{Int}
     owners::Dict{Any,Int}
     links::Vector{Tuple{Int,Int}}
     others::Set{VarName}
+    warned::Bool
     sweeps::Int
     impossible::Int
 end
@@ -261,6 +263,19 @@ function merge_links!(state)
     for (a, b) in state.links
         keep, drop = minmax(state.labels[a], state.labels[b])
         keep == drop || replace!(state.labels, drop => keep)
+    end
+    empty!(state.links)
+    return
+end
+
+# A link found after the warmup leaves the draws valid, but they can be slow to move.
+function report_links!(state)
+    late = findfirst(((a, b),) -> state.labels[a] != state.labels[b], state.links)
+    if late !== nothing && !state.warned
+        a, b = state.links[late]
+        state.warned = true
+        @warn "$(site_name(state, a)) and $(site_name(state, b)) turned out to depend on each other only after " *
+            "the warmup, so they are drawn separately and can be slow to change; use a longer warmup"
     end
     empty!(state.links)
     return
@@ -333,7 +348,7 @@ end
 
 # Link the parameters that share a term at scattered values, since some links only show
 # away from the starting values.
-function probe_links!(rng, model, state)
+function probe_links!(rng, model, state, limit)
     for _ in 1:LINK_PROBES
         start = evaluate!(Evaluation(state.sites, state.values), model)
         for site in start.reached
@@ -352,7 +367,8 @@ function probe_links!(rng, model, state)
             end
         end
         merge_links!(state)
-        find_interactions!(rng, model, state, start)
+        find_interactions!(rng, model, state, start, limit)
+        merge_links!(state)
     end
     return
 end
@@ -361,7 +377,7 @@ end
 # where each change is impossible without the other, and a dependence inside terms with no
 # name. Every pair is tried when there are few; otherwise sets of parameters, then halves of
 # the sets that interact, and some pairs at random.
-function find_interactions!(rng, model, state, start)
+function find_interactions!(rng, model, state, start, limit)
     start.impossible == 0 || return
     values = copy(start.values)
     sites = filter(start.reached) do site
@@ -389,7 +405,7 @@ function find_interactions!(rng, model, state, start)
         interact(a, b) || return
         if length(a) == length(b) == 1
             push!(state.links, (only(a), only(b)))
-            return merge_links!(state)
+            return
         end
         for left in halves(a), right in halves(b)
             search(left, right)
@@ -413,6 +429,60 @@ function find_interactions!(rng, model, state, start)
             a, b = rand(rng, sites), rand(rng, sites)
             a == b || search([a], [b])
         end
+    end
+    return find_rescues!(rng, model, state, start, limit)
+end
+
+# A term with no name that makes a value impossible does not say what it depends on. Link
+# the parameter to each one that has a value at which it becomes possible.
+function find_rescues!(rng, model, state, start, limit)
+    others(site) = filter(!isequal(start.values[site]), collect(Any, start.options[site]))
+    function at(changes...)
+        values = copy(start.values)
+        foreach(((site, value),) -> values[site] = value, changes)
+        return try_values(model, state, values)
+    end
+    possible(run) = run !== nothing && run.impossible == 0
+    changes = [(site, value) for site in start.reached for value in others(site)]
+    blocked = filter(changes) do change
+        run = at(change)
+        return run !== nothing && any(splat((name, term) -> name === nothing && term == -Inf), zip(run.names, run.terms))
+    end
+    isempty(blocked) && return
+    unexplained = Set(blocked)
+    function try_rescue(change, other)
+        (a, b) = first(change), first(other)
+        state.labels[a] == state.labels[b] && return
+        run = at(change, other)
+        possible(run) || return
+        push!(state.links, (a, b))
+        delete!(unexplained, change)
+        return
+    end
+    if length(blocked) * length(changes) <= MAX_RESCUES
+        foreach(splat(try_rescue), Iterators.product(blocked, changes))
+    else
+        for _ in 1:MAX_RESCUES
+            try_rescue(rand(rng, blocked), rand(rng, changes))
+        end
+    end
+    # Several that must all agree only become possible together.
+    for change in collect(unexplained)
+        same = filter(other -> first(other) != first(change) && isequal(last(other), last(change)), blocked)
+        possible(at(change, same...)) || continue
+        for other in copy(same)
+            fewer = filter(!isequal(other), same)
+            possible(at(change, fewer...)) && (same = fewer)
+        end
+        append!(state.links, ((first(change), first(other)) for other in same))
+        delete!(unexplained, change)
+    end
+    # The rest may each be impossible whatever the others are, or need a change not tried
+    # here. Draw them together when that is affordable.
+    labels = Set(state.labels[first(change)] for change in unexplained)
+    sites = filter(site -> state.labels[site] in labels, start.reached)
+    if prod(site -> Float64(length(start.options[site])), sites; init = 1.0) <= limit
+        append!(state.links, ((first(sites), site) for site in sites))
     end
     return
 end
@@ -445,7 +515,8 @@ function propose_all(rng, model, state, current)
     proposed = try_values(model, state, values)
     proposed === nothing && return current
     check_same_parameters(state, current, proposed)
-    (proposed.impossible > 0 || current.impossible > 0) && return current
+    proposed.impossible > 0 && return current
+    current.impossible > 0 && return proposed
     rest(run) = run.logp - sum(
         term for (name, term) in zip(run.names, run.terms) if name !== nothing && haskey(state.sites, first(name));
         init = 0.0,
@@ -455,11 +526,10 @@ end
 
 function exact_step(rng, model, sampler, state)
     DP = Turing.DynamicPPL
-    merge_links!(state)
     current = evaluate!(Evaluation(state.sites, state.values), model)
-    # Ever rarer, so that the groups settle.
     state.sweeps += 1
-    ispow2(state.sweeps) && find_interactions!(rng, model, state, current)
+    ispow2(state.sweeps) && find_interactions!(rng, model, state, current, sampler.limit)
+    state.sweeps <= sampler.warmup ? merge_links!(state) : report_links!(state)
     for label in unique(state.labels)
         group = findall(==(label), state.labels)
         current = draw_group(rng, model, state, group, current, sampler.limit)
@@ -488,12 +558,12 @@ function exact_state(rng, model, sampler, raw)
     # A parameter always depends on its own prior, whose range another one can move.
     owners = Dict{Any,Int}((vn, i) => site for (vn, own) in sites for (i, site) in enumerate(own))
     state = ExactDrawState(
-        sites, values, raw, collect(eachindex(values)), owners, Tuple{Int,Int}[], Set{VarName}(), 0, 0,
+        sites, values, raw, collect(eachindex(values)), owners, Tuple{Int,Int}[], Set{VarName}(), false, 0, 0,
     )
     start = evaluate!(Evaluation(sites, values), model)
     combinations = prod(options -> Float64(length(something(options, 1:0))), start.options; init = 1.0)
     0 < combinations <= ONE_GROUP_LIMIT && fill!(state.labels, 1)
-    probe_links!(rng, model, state)
+    probe_links!(rng, model, state, sampler.limit)
     return state
 end
 
@@ -650,19 +720,19 @@ end
 # Draw the `MH` blocks that hold only finite discrete parameters by their exact
 # conditionals, and as one block, because parameters in two may have to change at once.
 # `MH` keeps a block with any other parameter, or one whose parameters come and go.
-function draw_discrete_exactly(sampler::Turing.Gibbs, model)
+function draw_discrete_exactly(sampler::Turing.Gibbs, model, warmup)
     HAS_GIBBS_INTERFACE && !Turing.DynamicPPL.requires_threadsafe(model) || return sampler
     varnames, samplers = collect(Any, sampler.varnames), collect(Any, sampler.samplers)
     exact = findall(i -> samplers[i] isa Turing.MH && always_finite(varnames[i], model), eachindex(samplers))
     isempty(exact) && return sampler
     names = collect(VarName, reduce(vcat, varnames[exact]))
     varnames[first(exact)] = names
-    samplers[first(exact)] = ExactDraw(names, EXACT_DRAW_LIMIT)
+    samplers[first(exact)] = ExactDraw(names, EXACT_DRAW_LIMIT, warmup)
     deleteat!(varnames, exact[2:end])
     deleteat!(samplers, exact[2:end])
     return Turing.Gibbs(Tuple(varnames), Tuple(samplers))
 end
-draw_discrete_exactly(sampler, _model) = sampler
+draw_discrete_exactly(sampler, _model, _warmup) = sampler
 
 # A parameter that each chain left at a value of its own: the chains cannot all be right,
 # and R-hat does not exist for constant chains.
