@@ -18,7 +18,7 @@ import {
 } from "@mcmcjs/engine";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { detectJuliaup } from "../src/environment";
-import { runFit } from "../src/fit";
+import { runChains, runFit } from "../src/fit";
 import { runLogLik } from "../src/loglik";
 import { parseObservedData, runObserved } from "../src/observed";
 import { runPredict } from "../src/predict";
@@ -140,6 +140,62 @@ function reconstructChain(batches: DrawBatch[], chain: number): Record<string, n
     }
   }
   return cols;
+}
+
+/**
+ * Runs a three-chain fit that saves checkpoints, then continues two chains from different
+ * iterations and restarts the third in one process. Each must end as in the first fit.
+ */
+async function expectChainsContinueTogether(configured: ResolvedSpec, name: string) {
+  const env = ENV as NonNullable<typeof ENV>;
+  const invocation = { command: env.command, args: env.args };
+  const saved = {
+    spawn: createFitRunner(),
+    projectDir: env.projectDir,
+    checkpointDir: join(dir, `${name}-saved`),
+    checkpointScopeSha256: "e".repeat(64),
+    drawBatchSize: 4,
+  };
+  const sampler = { ...configured.sampler, chains: 3, warmup: 10, draws: 12 };
+  const outPath = join(dir, `${name}.json`);
+  const fit = await runFit(
+    { ...configured, sampler: { ...sampler, parallel: "threads" } },
+    invocation,
+    { ...saved, outPath },
+  );
+  expect(fit.status, fit.error).toBe("ok");
+  expect(fit.runtimeActual).toBeDefined();
+  const full = parseSamples(readFileSync(outPath, "utf8"));
+
+  const from = (chain: number, iteration: number) => {
+    const resumeFrom = join(saved.checkpointDir, `chain-${chain}-iteration-${iteration}.bin`);
+    const resumeSha256 = createHash("sha256").update(readFileSync(resumeFrom)).digest("hex");
+    return { chain, draws: 12 - iteration, resumeFrom, resumeSha256 };
+  };
+  for (const parallel of ["serial", "threads"] as const) {
+    const out = (chain: number) => join(dir, `${name}-${parallel}-${chain}.json`);
+    const checkpointDir = join(dir, `${name}-${parallel}`);
+    const batches: DrawBatch[] = [];
+    const results = await runChains(
+      { ...configured, sampler: { ...sampler, parallel } },
+      invocation,
+      { ...saved, checkpointDir, onDraws: (batch) => batches.push(batch) },
+      [from(0, 8), from(1, 4), { chain: 2, draws: 12, chainCount: 3 }].map((run) => ({
+        ...run,
+        outPath: out(run.chain),
+      })),
+    );
+    expect(results.map(({ status, error }) => error ?? status)).toEqual(["ok", "ok", "ok"]);
+    for (const [chain, start] of [8, 4, 0].entries()) {
+      const iterations = batches.filter((batch) => batch.chain === chain).map((b) => b.iteration);
+      expect(iterations).toEqual([4, 8, 12].filter((iteration) => iteration > start));
+      const tail = parseSamples(readFileSync(out(chain), "utf8"));
+      for (const leaf of [...full.variables, ...full.sampleStats.keys()]) {
+        const expected = Array.from(chainView(full, leaf, chain)).slice(start);
+        expect(Array.from(chainView(tail, leaf, 0))).toEqual(expected);
+      }
+    }
+  }
 }
 
 beforeAll(() => {
@@ -441,6 +497,55 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
       { chain: 1, iteration: 6 },
     ]);
   }, 900_000);
+
+  it("continues several Turing chains in one process while the model prints, with unchanged draws", async () => {
+    const path = join(dir, "printing.jl");
+    // No newline, so the driver's own records have to start one.
+    writeFileSync(path, MODEL.replace("    mu ~", '    print(".")\n    mu ~'));
+    const configured = { ...spec(12, 3), modelPath: path };
+    await expectChainsContinueTogether(configured, "together-turing");
+  }, 900_000);
+
+  it("stops before sampling when one of several checkpoints is not its chain's", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const configured = spec(4, 2);
+    configured.sampler.warmup = 10;
+    const julia = { command: env.command, args: env.args };
+    const io = {
+      spawn: createFitRunner(),
+      projectDir: env.projectDir,
+      checkpointDir: join(dir, "swapped-saved"),
+      checkpointScopeSha256: "e".repeat(64),
+      drawBatchSize: 4,
+    };
+    const outPath = join(dir, "swapped.json");
+    const saved = await runFit(configured, julia, { ...io, outPath });
+    expect(saved.status, saved.error).toBe("ok");
+    const resumeFrom = join(io.checkpointDir, "chain-0-iteration-4.bin");
+    const resumeSha256 = createHash("sha256").update(readFileSync(resumeFrom)).digest("hex");
+    const batches: DrawBatch[] = [];
+    const results = await runChains(
+      configured,
+      julia,
+      {
+        ...io,
+        checkpointDir: join(dir, "swapped-new"),
+        onDraws: (batch) => batches.push(batch),
+      },
+      [0, 1].map((chain) => ({
+        chain,
+        outPath: join(dir, `swapped-${chain}.json`),
+        resumeFrom,
+        resumeSha256,
+      })),
+    );
+    const error = "chain 1: the checkpoint belongs to chain 0";
+    expect(results).toMatchObject([
+      { status: "error", error },
+      { status: "error", error },
+    ]);
+    expect(batches).toEqual([]);
+  }, 600_000);
 
   it("streams threaded Turing draws from both chains, with a capped tree depth", async () => {
     const env = ENV as NonNullable<typeof ENV>;
@@ -1334,6 +1439,19 @@ d("julia e2e: juliabugs streams draws that reconstruct the final samples", () =>
       expect(Array.from(chainView(continued, leaf, 0))).toEqual(expected.slice(8));
     }
   }, 900_000);
+
+  it("continues several chains in one process, with unchanged draws", async () => {
+    const model = join(dir, "together-bugs.jl");
+    writeFileSync(model, BUGS_MODEL);
+    const configured: ResolvedSpec = {
+      ...spec(12, 3),
+      backend: { id: "juliabugs", runtime: "julia", version: DEFAULT_JULIA_CHANNEL },
+      model: { kind: "file", path: model, entry: "build_model" },
+      modelPath: model,
+      data: { N: TABLE_DATA.y.length, ...TABLE_DATA },
+    };
+    await expectChainsContinueTogether(configured, "together-bugs");
+  }, 1_200_000);
 
   it("streams threaded JuliaBUGS draws from both chains, with a capped tree depth", async () => {
     const env = ENV as NonNullable<typeof ENV>;

@@ -3,8 +3,8 @@ export { runDoctor } from "./doctor";
 export { juliaEngine } from "./engine";
 export type { CommandRunner, ToolInfo } from "./environment";
 export { detectJulia, detectJuliaup } from "./environment";
-export type { FitIo } from "./fit";
-export { runFit } from "./fit";
+export type { ChainResult, ChainRun, FitIo } from "./fit";
+export { runChains, runFit } from "./fit";
 export { type LogLikIo, runLogLik } from "./loglik";
 export {
   type ObservedData,
