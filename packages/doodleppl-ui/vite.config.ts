@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
 import cssInjectedByJsPlugin from "vite-plugin-css-injected-by-js";
@@ -37,6 +38,11 @@ export default defineConfig(({ mode }) => {
         },
       }),
     ],
+    resolve: {
+      alias: {
+        "@vue/devtools-api": fileURLToPath(new URL("./src/noDevtools.ts", import.meta.url)),
+      },
+    },
     // The npm build keeps process.env.NODE_ENV for consumer bundlers to define
     // (the same convention as Vue's esm-bundler builds); a script tag has no
     // bundler, so the IIFE must bake it in.
