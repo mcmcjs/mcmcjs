@@ -9,7 +9,13 @@ const ProgressLogging = Turing.AbstractMCMC.ProgressLogging
 const PROGRESS_IO = Ref{IO}(stderr)
 const PROGRESS_IO_LOCK = ReentrantLock()
 
+# Set in the task of each chain that `handle_chains` runs. Such a chain samples on its
+# own, so its progress would otherwise say "chain 1 of 1".
+const CHAIN_LABEL = :mcmcjs_chain_label
+
 function emit_wire(payload)
+    label = get(task_local_storage(), CHAIN_LABEL, nothing)
+    label === nothing || payload["mcmcjs"] != "progress" || (payload = merge(payload, label))
     line = JSON.json(payload)
     lock(PROGRESS_IO_LOCK) do
         println(PROGRESS_IO[], line)

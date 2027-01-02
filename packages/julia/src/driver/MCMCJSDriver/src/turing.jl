@@ -260,6 +260,7 @@ function build_and_sample(
     entry, data, sampler, draws, chains, rng;
     callback = nothing, extra = (;), parallel = "serial", resume = nothing,
     chain_selection = nothing, visible_warmup = 0, total_warmup = 0, warnings = String[],
+    before_sampling = Returns(nothing),
 )
     model = condition_on_data(entry(data), data)
     sampler = draw_discrete_exactly(sampler, model)
@@ -269,6 +270,7 @@ function build_and_sample(
     ensemble = parallel == "threads" ? MCMCThreads() :
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
+    before_sampling()
     chn = Logging.with_logger(JSONProgressLogger(warnings)) do
         if chain_selection !== nothing
             seeds = rand(rng, UInt, chain_selection["count"])
