@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useGraphStore } from './graphStore'
 import type { ModelData } from '../types'
+import { storage } from '../utils/storage'
 
 const defaultContent = JSON.stringify(
   {
@@ -30,7 +31,7 @@ export const useDataStore = defineStore('data', () => {
 
   const getGraphData = (graphId: string): DataState => {
     if (!dataContents.value.has(graphId)) {
-      const storedData = localStorage.getItem(dataKey(graphId))
+      const storedData = storage.getItem(dataKey(graphId))
       if (storedData) {
         try {
           const loadedState = JSON.parse(storedData)
@@ -86,7 +87,7 @@ export const useDataStore = defineStore('data', () => {
 
   const updateGraphData = (graphId: string, newState: DataState) => {
     dataContents.value.set(graphId, newState)
-    localStorage.setItem(dataKey(graphId), JSON.stringify(newState))
+    storage.setItem(dataKey(graphId), JSON.stringify(newState))
   }
 
   const createNewGraphData = (graphId: string) => {
@@ -99,7 +100,7 @@ export const useDataStore = defineStore('data', () => {
 
   const deleteGraphData = (graphId: string) => {
     dataContents.value.delete(graphId)
-    localStorage.removeItem(dataKey(graphId))
+    storage.removeItem(dataKey(graphId))
   }
 
   return {

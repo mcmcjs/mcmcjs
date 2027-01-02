@@ -1,3 +1,5 @@
+import { storage } from '../utils/storage'
+
 export interface UIState {
   leftSidebar?: {
     open: boolean
@@ -37,7 +39,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const loadUIState = (key: string): UIState | null => {
     if (isSSR) return null
     try {
-      const saved = localStorage.getItem(key)
+      const saved = storage.getItem(key)
       return saved ? JSON.parse(saved) : null
     } catch (e) {
       console.error('Failed to load UI state:', e)
@@ -48,7 +50,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const saveUIState = (key: string, state: UIState): void => {
     if (isSSR) return
     try {
-      localStorage.setItem(key, JSON.stringify(state))
+      storage.setItem(key, JSON.stringify(state))
     } catch (e) {
       console.error('Failed to save UI state:', e)
     }
@@ -57,7 +59,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const loadGraphData = (graphId: string): GraphData | null => {
     if (isSSR) return null
     try {
-      const storedGraph = localStorage.getItem(`${storageKeyPrefix}-graph-${graphId}`)
+      const storedGraph = storage.getItem(`${storageKeyPrefix}-graph-${graphId}`)
       if (!storedGraph) return null
 
       const parsed = JSON.parse(storedGraph)
@@ -74,7 +76,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const loadDataContent = (graphId: string): string => {
     if (isSSR) return '{}'
     try {
-      const storedData = localStorage.getItem(`${storageKeyPrefix}-data-${graphId}`)
+      const storedData = storage.getItem(`${storageKeyPrefix}-data-${graphId}`)
       if (!storedData) return '{}'
 
       const parsed = JSON.parse(storedData)
@@ -96,7 +98,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const loadLastGraphId = (): string | null => {
     if (isSSR) return null
     try {
-      return localStorage.getItem(`${storageKeyPrefix}-currentGraphId`)
+      return storage.getItem(`${storageKeyPrefix}-currentGraphId`)
     } catch (e) {
       console.error('Failed to load last graph ID:', e)
       return null
@@ -106,7 +108,7 @@ export function usePersistence(storageKeyPrefix = 'doodlebugs') {
   const saveLastGraphId = (graphId: string): void => {
     if (isSSR) return
     try {
-      localStorage.setItem(`${storageKeyPrefix}-currentGraphId`, graphId)
+      storage.setItem(`${storageKeyPrefix}-currentGraphId`, graphId)
     } catch (e) {
       console.error('Failed to save last graph ID:', e)
     }

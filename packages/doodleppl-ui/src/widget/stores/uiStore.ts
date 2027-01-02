@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { nodeDefinitions, defaultEdgeStyles, type EdgeStyle } from '../config/nodeDefinitions'
+import { storage } from '../utils/storage'
 
 export type RightSidebarTab = 'properties' | 'run' | 'export'
 
@@ -41,63 +42,63 @@ export const useUiStore = defineStore('ui', () => {
 
   // Initial State - Hydrate from localStorage immediately for the main app
   const activeRightTab = ref<RightSidebarTab>(
-    migrateRightTab(localStorage.getItem(getStorageKey('activeRightTab')))
+    migrateRightTab(storage.getItem(getStorageKey('activeRightTab')))
   )
 
   const isRightTabPinned = ref<boolean>(
-    localStorage.getItem(getStorageKey('isRightTabPinned')) === 'true'
+    storage.getItem(getStorageKey('isRightTabPinned')) === 'true'
   )
 
   // Default to closed (false) only if not set or false in storage, but we check specific 'true' string
   const isRightSidebarOpen = ref<boolean>(
-    localStorage.getItem(getStorageKey('isRightSidebarOpen')) === 'true'
+    storage.getItem(getStorageKey('isRightSidebarOpen')) === 'true'
   )
 
   const activeLeftTab = ref<LeftSidebarTab>(
-    (localStorage.getItem(getStorageKey('activeLeftTab')) as LeftSidebarTab) || 'project'
+    (storage.getItem(getStorageKey('activeLeftTab')) as LeftSidebarTab) || 'project'
   )
 
   const isLeftSidebarOpen = ref<boolean>(
-    localStorage.getItem(getStorageKey('isLeftSidebarOpen')) === 'true'
+    storage.getItem(getStorageKey('isLeftSidebarOpen')) === 'true'
   )
 
-  const storedAccordion = localStorage.getItem(getStorageKey('activeLeftAccordionTabs'))
+  const storedAccordion = storage.getItem(getStorageKey('activeLeftAccordionTabs'))
   const activeLeftAccordionTabs = ref<string[]>(
     storedAccordion ? JSON.parse(storedAccordion) : ['project']
   )
 
   const isGridEnabled = ref<boolean>(
-    localStorage.getItem(getStorageKey('isGridEnabled')) !== 'false'
+    storage.getItem(getStorageKey('isGridEnabled')) !== 'false'
   )
 
   const gridSize = ref<number>(
-    parseInt(localStorage.getItem(getStorageKey('gridSize')) || '30', 10)
+    parseInt(storage.getItem(getStorageKey('gridSize')) || '30', 10)
   )
 
   const showZoomControls = ref<boolean>(
-    localStorage.getItem(getStorageKey('showZoomControls')) !== 'false'
+    storage.getItem(getStorageKey('showZoomControls')) !== 'false'
   )
 
   const showDebugPanel = ref<boolean>(
-    localStorage.getItem(getStorageKey('showDebugPanel')) === 'true'
+    storage.getItem(getStorageKey('showDebugPanel')) === 'true'
   )
 
   const showDetachModeControl = ref<boolean>(
-    localStorage.getItem(getStorageKey('showDetachModeControl')) === 'true'
+    storage.getItem(getStorageKey('showDetachModeControl')) === 'true'
   )
 
   const isDetachModeActive = ref<boolean>(false)
 
   const canvasGridStyle = ref<GridStyle>(
-    (localStorage.getItem(getStorageKey('canvasGridStyle')) as GridStyle) || 'dots'
+    (storage.getItem(getStorageKey('canvasGridStyle')) as GridStyle) || 'dots'
   )
 
-  const isDarkMode = ref<boolean>(localStorage.getItem(getStorageKey('darkMode')) === 'true')
+  const isDarkMode = ref<boolean>(storage.getItem(getStorageKey('darkMode')) === 'true')
 
-  const isPaperStyle = ref<boolean>(localStorage.getItem(getStorageKey('paperStyle')) === 'true')
+  const isPaperStyle = ref<boolean>(storage.getItem(getStorageKey('paperStyle')) === 'true')
 
   // Node Styles
-  const storedStyles = localStorage.getItem(getStorageKey('nodeStyles'))
+  const storedStyles = storage.getItem(getStorageKey('nodeStyles'))
   const initialNodeStyles: Record<string, NodeStyle> = {}
 
   nodeDefinitions.forEach((def) => {
@@ -119,7 +120,7 @@ export const useUiStore = defineStore('ui', () => {
   const nodeStyles = ref<Record<string, NodeStyle>>({ ...initialNodeStyles })
 
   // Edge Styles
-  const storedEdgeStyles = localStorage.getItem(getStorageKey('edgeStyles'))
+  const storedEdgeStyles = storage.getItem(getStorageKey('edgeStyles'))
   let initialEdgeStylesVal = { ...defaultEdgeStyles }
 
   if (storedEdgeStyles) {
@@ -137,29 +138,29 @@ export const useUiStore = defineStore('ui', () => {
 
     // Re-hydrate state from new keys
     activeRightTab.value =
-      migrateRightTab(localStorage.getItem(getStorageKey('activeRightTab')))
-    isRightTabPinned.value = localStorage.getItem(getStorageKey('isRightTabPinned')) === 'true'
-    isRightSidebarOpen.value = localStorage.getItem(getStorageKey('isRightSidebarOpen')) === 'true'
+      migrateRightTab(storage.getItem(getStorageKey('activeRightTab')))
+    isRightTabPinned.value = storage.getItem(getStorageKey('isRightTabPinned')) === 'true'
+    isRightSidebarOpen.value = storage.getItem(getStorageKey('isRightSidebarOpen')) === 'true'
     activeLeftTab.value =
-      (localStorage.getItem(getStorageKey('activeLeftTab')) as LeftSidebarTab) || 'project'
-    isLeftSidebarOpen.value = localStorage.getItem(getStorageKey('isLeftSidebarOpen')) === 'true'
+      (storage.getItem(getStorageKey('activeLeftTab')) as LeftSidebarTab) || 'project'
+    isLeftSidebarOpen.value = storage.getItem(getStorageKey('isLeftSidebarOpen')) === 'true'
 
-    const storedAccordion = localStorage.getItem(getStorageKey('activeLeftAccordionTabs'))
+    const storedAccordion = storage.getItem(getStorageKey('activeLeftAccordionTabs'))
     activeLeftAccordionTabs.value = storedAccordion ? JSON.parse(storedAccordion) : ['project']
 
-    isGridEnabled.value = localStorage.getItem(getStorageKey('isGridEnabled')) !== 'false'
-    gridSize.value = parseInt(localStorage.getItem(getStorageKey('gridSize')) || '30', 10)
-    showZoomControls.value = localStorage.getItem(getStorageKey('showZoomControls')) !== 'false'
-    showDebugPanel.value = localStorage.getItem(getStorageKey('showDebugPanel')) === 'true'
+    isGridEnabled.value = storage.getItem(getStorageKey('isGridEnabled')) !== 'false'
+    gridSize.value = parseInt(storage.getItem(getStorageKey('gridSize')) || '30', 10)
+    showZoomControls.value = storage.getItem(getStorageKey('showZoomControls')) !== 'false'
+    showDebugPanel.value = storage.getItem(getStorageKey('showDebugPanel')) === 'true'
     showDetachModeControl.value =
-      localStorage.getItem(getStorageKey('showDetachModeControl')) === 'true'
+      storage.getItem(getStorageKey('showDetachModeControl')) === 'true'
     canvasGridStyle.value =
-      (localStorage.getItem(getStorageKey('canvasGridStyle')) as GridStyle) || 'dots'
-    isDarkMode.value = localStorage.getItem(getStorageKey('darkMode')) === 'true'
-    isPaperStyle.value = localStorage.getItem(getStorageKey('paperStyle')) === 'true'
+      (storage.getItem(getStorageKey('canvasGridStyle')) as GridStyle) || 'dots'
+    isDarkMode.value = storage.getItem(getStorageKey('darkMode')) === 'true'
+    isPaperStyle.value = storage.getItem(getStorageKey('paperStyle')) === 'true'
 
     // Styles
-    const storedStyles = localStorage.getItem(getStorageKey('nodeStyles'))
+    const storedStyles = storage.getItem(getStorageKey('nodeStyles'))
     if (storedStyles) {
       try {
         const parsed = JSON.parse(storedStyles)
@@ -178,7 +179,7 @@ export const useUiStore = defineStore('ui', () => {
       })
     }
 
-    const storedEdgeStyles = localStorage.getItem(getStorageKey('edgeStyles'))
+    const storedEdgeStyles = storage.getItem(getStorageKey('edgeStyles'))
     if (storedEdgeStyles) {
       try {
         edgeStyles.value = { ...defaultEdgeStyles, ...JSON.parse(storedEdgeStyles) }
@@ -191,42 +192,42 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   // Watchers for Persistence
-  watch(activeRightTab, (newTab) => localStorage.setItem(getStorageKey('activeRightTab'), newTab))
+  watch(activeRightTab, (newTab) => storage.setItem(getStorageKey('activeRightTab'), newTab))
   watch(isRightTabPinned, (isPinned) =>
-    localStorage.setItem(getStorageKey('isRightTabPinned'), isPinned.toString())
+    storage.setItem(getStorageKey('isRightTabPinned'), isPinned.toString())
   )
   watch(isRightSidebarOpen, (isOpen) =>
-    localStorage.setItem(getStorageKey('isRightSidebarOpen'), isOpen.toString())
+    storage.setItem(getStorageKey('isRightSidebarOpen'), isOpen.toString())
   )
-  watch(activeLeftTab, (newTab) => localStorage.setItem(getStorageKey('activeLeftTab'), newTab))
+  watch(activeLeftTab, (newTab) => storage.setItem(getStorageKey('activeLeftTab'), newTab))
   watch(isLeftSidebarOpen, (isOpen) =>
-    localStorage.setItem(getStorageKey('isLeftSidebarOpen'), isOpen.toString())
+    storage.setItem(getStorageKey('isLeftSidebarOpen'), isOpen.toString())
   )
   watch(
     activeLeftAccordionTabs,
-    (tabs) => localStorage.setItem(getStorageKey('activeLeftAccordionTabs'), JSON.stringify(tabs)),
+    (tabs) => storage.setItem(getStorageKey('activeLeftAccordionTabs'), JSON.stringify(tabs)),
     { deep: true }
   )
-  watch(isGridEnabled, (val) => localStorage.setItem(getStorageKey('isGridEnabled'), String(val)))
-  watch(gridSize, (val) => localStorage.setItem(getStorageKey('gridSize'), String(val)))
+  watch(isGridEnabled, (val) => storage.setItem(getStorageKey('isGridEnabled'), String(val)))
+  watch(gridSize, (val) => storage.setItem(getStorageKey('gridSize'), String(val)))
   watch(showZoomControls, (val) =>
-    localStorage.setItem(getStorageKey('showZoomControls'), String(val))
+    storage.setItem(getStorageKey('showZoomControls'), String(val))
   )
-  watch(showDebugPanel, (val) => localStorage.setItem(getStorageKey('showDebugPanel'), String(val)))
+  watch(showDebugPanel, (val) => storage.setItem(getStorageKey('showDebugPanel'), String(val)))
   watch(showDetachModeControl, (val) =>
-    localStorage.setItem(getStorageKey('showDetachModeControl'), String(val))
+    storage.setItem(getStorageKey('showDetachModeControl'), String(val))
   )
-  watch(canvasGridStyle, (style) => localStorage.setItem(getStorageKey('canvasGridStyle'), style))
-  watch(isDarkMode, (val) => localStorage.setItem(getStorageKey('darkMode'), String(val)))
-  watch(isPaperStyle, (val) => localStorage.setItem(getStorageKey('paperStyle'), String(val)))
+  watch(canvasGridStyle, (style) => storage.setItem(getStorageKey('canvasGridStyle'), style))
+  watch(isDarkMode, (val) => storage.setItem(getStorageKey('darkMode'), String(val)))
+  watch(isPaperStyle, (val) => storage.setItem(getStorageKey('paperStyle'), String(val)))
   watch(
     nodeStyles,
-    (styles) => localStorage.setItem(getStorageKey('nodeStyles'), JSON.stringify(styles)),
+    (styles) => storage.setItem(getStorageKey('nodeStyles'), JSON.stringify(styles)),
     { deep: true }
   )
   watch(
     edgeStyles,
-    (styles) => localStorage.setItem(getStorageKey('edgeStyles'), JSON.stringify(styles)),
+    (styles) => storage.setItem(getStorageKey('edgeStyles'), JSON.stringify(styles)),
     { deep: true }
   )
 

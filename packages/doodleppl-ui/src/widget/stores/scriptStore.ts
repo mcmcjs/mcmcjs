@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
+import { storage } from '../utils/storage'
 
 export interface SamplerSettings {
   n_samples: number
@@ -25,7 +26,7 @@ export const useScriptStore = defineStore('script', () => {
   const key = () => `${prefix}-samplerSettings`
 
   const read = (): SamplerSettings => {
-    const stored = localStorage.getItem(key())
+    const stored = storage.getItem(key())
     if (!stored) return { ...DEFAULTS }
     try {
       return { ...DEFAULTS, ...(JSON.parse(stored) as Partial<SamplerSettings>) }
@@ -46,7 +47,7 @@ export const useScriptStore = defineStore('script', () => {
   watch(
     samplerSettings,
     (v) => {
-      if (!suppressWatch) localStorage.setItem(key(), JSON.stringify(v))
+      if (!suppressWatch) storage.setItem(key(), JSON.stringify(v))
     },
     { deep: true }
   )
