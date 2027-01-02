@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useGraphStore } from './graphStore'
 import type { GridStyle } from './uiStore'
+import { storage } from '../utils/storage'
 
 export interface GraphMeta {
   id: string
@@ -49,7 +50,7 @@ export const useProjectStore = defineStore('project', () => {
   const storageKey = computed(() => `${storagePrefix.value}-projects`)
   const currentProjectKey = computed(() => `${storagePrefix.value}-currentProjectId`)
 
-  const currentProjectId = ref<string | null>(localStorage.getItem(currentProjectKey.value) || null)
+  const currentProjectId = ref<string | null>(storage.getItem(currentProjectKey.value) || null)
 
   const graphStore = useGraphStore()
 
@@ -57,7 +58,7 @@ export const useProjectStore = defineStore('project', () => {
   const setPrefix = (prefix: string) => {
     storagePrefix.value = prefix
     // Reload state from the new prefix location
-    currentProjectId.value = localStorage.getItem(currentProjectKey.value) || null
+    currentProjectId.value = storage.getItem(currentProjectKey.value) || null
     loadProjects()
   }
 
@@ -110,9 +111,9 @@ export const useProjectStore = defineStore('project', () => {
   const selectProject = (projectId: string | null) => {
     currentProjectId.value = projectId
     if (projectId) {
-      localStorage.setItem(currentProjectKey.value, projectId)
+      storage.setItem(currentProjectKey.value, projectId)
     } else {
-      localStorage.removeItem(currentProjectKey.value)
+      storage.removeItem(currentProjectKey.value)
     }
   }
 
@@ -263,12 +264,12 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   const saveProjects = () => {
-    localStorage.setItem(storageKey.value, JSON.stringify(projects.value))
+    storage.setItem(storageKey.value, JSON.stringify(projects.value))
     stateVersion.value++
   }
 
   const loadProjects = () => {
-    const storedProjects = localStorage.getItem(storageKey.value)
+    const storedProjects = storage.getItem(storageKey.value)
     if (storedProjects) {
       const loaded = JSON.parse(storedProjects) as Project[]
       loaded.forEach((p) => {

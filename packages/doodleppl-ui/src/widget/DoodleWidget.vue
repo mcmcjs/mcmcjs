@@ -39,6 +39,7 @@ import { useWidgetEmitter } from './composables/useWidgetEmitter'
 import { adoptBundleCss, mirrorPrimeVueStyles } from './utils/shadowStyles'
 import { examples } from './config/examples'
 import type { CodeLanguage } from './components/panels/CodePreviewPanel.vue'
+import { sourcePrefix, storage } from './utils/storage'
 
 const props = withDefaults(
   defineProps<{
@@ -94,10 +95,8 @@ const scriptStore = useScriptStore()
 
 const persistencePrefix = computed(() => {
   if (props.storageKey) return `db-${props.storageKey}`
-  const modelKey = props.model ? props.model.replace(/[^a-zA-Z0-9-_]/g, '') : null
-  const localKey = props.localModel ? props.localModel.replace(/[^a-zA-Z0-9-_]/g, '') : null
-  if (modelKey) return `db-model-${modelKey}`
-  if (localKey) return `db-local-${localKey}`
+  if (props.model) return sourcePrefix('model', props.model)
+  if (props.localModel) return sourcePrefix('local', props.localModel)
   return 'doodlebugs-widget'
 })
 
@@ -435,7 +434,7 @@ const isInitialized = ref(false)
 
 const getSourceMap = (): Record<string, string> => {
   try {
-    return JSON.parse(localStorage.getItem(WIDGET_SOURCE_MAP_KEY) || '{}')
+    return JSON.parse(storage.getItem(WIDGET_SOURCE_MAP_KEY) || '{}')
   } catch {
     return {}
   }
@@ -443,7 +442,7 @@ const getSourceMap = (): Record<string, string> => {
 const updateSourceMap = (source: string, graphId: string) => {
   const map = getSourceMap()
   map[source] = graphId
-  localStorage.setItem(WIDGET_SOURCE_MAP_KEY, JSON.stringify(map))
+  storage.setItem(WIDGET_SOURCE_MAP_KEY, JSON.stringify(map))
 }
 const sourceMapApi = { get: getSourceMap, set: updateSourceMap }
 
