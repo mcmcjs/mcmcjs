@@ -2883,4 +2883,26 @@ print(only(extra_columns(FlexiChains.FlexiChain{VarName}(1, 1, stats)))[1])`;
     ]);
     expect(stdout).toBe("numerical_error");
   }, 300_000);
+
+  // JuliaBUGS 0.13 (Turing 0.43 to 0.45) lacks a function the joint draw extends.
+  it("loads the joint draw with an older JuliaBUGS", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const code = `using Random, Turing
+using Turing: VarName
+module JuliaBUGS
+import Turing.AbstractMCMC
+struct BUGSModel end
+function gibbs_internal end
+end
+include(raw"${join(driverDir(), "MCMCJSDriver", "src", "bugs_joint.jl")}")
+print(JointDraw <: JuliaBUGS.AbstractMCMC.AbstractSampler)`;
+    const stdout = await createRunner(240_000)(env.command, [
+      ...env.args,
+      "--startup-file=no",
+      `--project=${env.projectDir}`,
+      "-e",
+      code,
+    ]);
+    expect(stdout).toBe("true");
+  }, 300_000);
 });

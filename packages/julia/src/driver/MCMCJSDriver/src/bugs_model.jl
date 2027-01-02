@@ -1,5 +1,12 @@
 # JuliaBUGS models: evaluation mode, starting values, and the gradient they sample with.
 
+# A package pinned to an older version can bring an older JuliaBUGS with it.
+function require_juliabugs(version, what)
+    found = pkgversion(JuliaBUGS)
+    found >= version || error("$what JuliaBUGS $version or newer, but this project has $found")
+    return nothing
+end
+
 # A BUGSModel carries its own `base_model` field (the unconditioned model, or
 # nothing), so unwrapping has to test the wrapper's type, not for the field.
 base_bugs(model) = model isa JuliaBUGS.BUGSModelWithGradient ? model.base_model : model

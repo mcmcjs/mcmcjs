@@ -35,6 +35,7 @@ end
 # walk. `Gibbs` draws a finite discrete block exactly instead, whatever it is
 # given here.
 function bugs_mh_kernel(model, vns, node_types)
+    require_juliabugs(v"0.17", "MH needs")
     expanded = JuliaBUGS.expand_variables(vns, model.graph_evaluation_data.model_parameters)
     all(vn -> get(node_types, vn, :continuous) === :discrete_infinite, expanded) ||
         return JuliaBUGS.AdvancedMH.RobustAdaptiveMetropolis()

@@ -33,6 +33,7 @@ const WHOLE_BLOCK_LIMIT = 1.0e6
 
 # `groups` are the spec's blocks; a single one is the whole draw.
 function JointDraw(model, vns; groups = Vector{VarName}[])
+    require_juliabugs(v"0.17", "drawing discrete parameters needs")
     limit = length(groups) == 1 ? WHOLE_BLOCK_LIMIT : joint_limit(model, vns)
     others = setdiff(JuliaBUGS.model_parameters(model), vns)
     block = isempty(others) ? model : JuliaBUGS.AbstractPPL.condition(model, others)
@@ -88,9 +89,13 @@ function draw_jointly(rng, draw::JointDraw, env)
     return env
 end
 
-JuliaBUGS._select_gibbs_component_sampler(_node_types, draw::JointDraw) = draw
-JuliaBUGS.gibbs_internal(rng::Random.AbstractRNG, model::JuliaBUGS.BUGSModel, draw::JointDraw, _state = nothing) =
-    (draw_jointly(rng, draw, model.evaluation_env), nothing)
+# An older Turing brings a JuliaBUGS that lacks some of this, and its fits load this file too.
+if isdefined(JuliaBUGS, :_select_gibbs_component_sampler) && isdefined(JuliaBUGS, :gibbs_internal)
+    JuliaBUGS._select_gibbs_component_sampler(_node_types, draw::JointDraw) = draw
+    JuliaBUGS.gibbs_internal(
+        rng::Random.AbstractRNG, model::JuliaBUGS.BUGSModel, draw::JointDraw, _state = nothing,
+    ) = (draw_jointly(rng, draw, model.evaluation_env), nothing)
+end
 
 # A latent's possible values over every combination of the latents its distribution
 # depends on. Only a range that can depend on them, such as a binomial's, is enumerated.
