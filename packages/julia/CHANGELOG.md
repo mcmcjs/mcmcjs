@@ -1,5 +1,15 @@
 # @mcmcjs/julia
 
+## 0.23.15
+
+### Patch Changes
+
+- ff5827a: Resuming from a checkpoint written with other package versions now names the versions that differ, instead of failing with a Julia error.
+- 5cb2634: JuliaBUGS models sampled with `MH` or `Gibbs` could return wrong results without a warning when two discrete parameters had to change together, because each was updated on its own and neither could move. Finite discrete parameters are now drawn together, exactly, which is also faster on models with many of them. A run now carries a warning when they are too strongly connected for that, or when a count or continuous parameter never changed. `MH` and `Gibbs` draws for the same seed can differ from earlier versions.
+- 7b34a8a: Fits with Turing pinned to 0.43, 0.44 or 0.45 start again. A JuliaBUGS model in a project whose JuliaBUGS is too old now fails with an error that names the version it needs. Gibbs with discrete parameters needs JuliaBUGS 0.17.1: on older versions such a parameter could keep its starting value in every draw.
+- c97f47a: Fits with Turing pinned to 0.43 or 0.44 work again. They used to sample and then fail.
+- 19bc0c7: JuliaBUGS fits with `Slice`, `NUTS`, `HMC` or `HMCDA` and a discrete parameter that cannot be summed out, such as a `dpois` count, now stop with an error that names it. They could return draws where that parameter, or even every parameter, kept its starting value, with no warning.
+
 ## 0.23.14
 
 ### Patch Changes

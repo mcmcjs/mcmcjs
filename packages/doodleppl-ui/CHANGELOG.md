@@ -1,5 +1,11 @@
 # doodleppl
 
+## 0.13.2
+
+### Patch Changes
+
+- 46c81dd: The editor starts and keeps working when `localStorage` is full or blocked, where it used to stay on "Initializing". A graph opened from a `data:` URL no longer puts the whole document in the name of every stored entry, and graphs already stored that way are carried over.
+
 ## 0.13.1
 
 ### Patch Changes

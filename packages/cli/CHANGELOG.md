@@ -1,5 +1,16 @@
 # mcmcjs
 
+## 0.36.23
+
+### Patch Changes
+
+- Updated dependencies [ff5827a]
+- Updated dependencies [5cb2634]
+- Updated dependencies [7b34a8a]
+- Updated dependencies [c97f47a]
+- Updated dependencies [19bc0c7]
+  - @mcmcjs/julia@0.23.15
+
 ## 0.36.22
 
 ### Patch Changes
