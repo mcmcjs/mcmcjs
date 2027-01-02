@@ -27,15 +27,46 @@ function checkpoint_identity(request)
     return identity
 end
 
+# Compare what the checkpoint was written for with this fit. `written` also lists package
+# versions, except in older checkpoints.
+function check_identity(written, identity)
+    for key in sort!(collect(keys(identity)))
+        get(written, key, nothing) == identity[key] && continue
+        packages = get(written, "packages", Dict())
+        changed = [
+            "$name $(packages[name]) instead of $version" for
+            (name, version) in sort!(collect(provenance()["packages"])) if
+            get(packages, name, version) != version
+        ]
+        error(
+            "checkpoint $key does not match this fit",
+            isempty(changed) ? "" : ". It was written with $(join(changed, ", "))",
+        )
+    end
+end
+
 function read_checkpoint(request, identity)
     path = request["resume_from"]
     expected = get(request, "resume_sha256", nothing)
     expected isa AbstractString || error("resume_sha256 is required to verify a checkpoint")
     bytes = read(path)
     bytes2hex(sha256(bytes)) == expected || error("checkpoint SHA-256 does not match")
-    saved = Serialization.deserialize(IOBuffer(bytes))
-    for (key, value) in identity
-        get(saved, key, nothing) == value || error("checkpoint $key does not match this fit")
+    io = IOBuffer(bytes)
+    saved = try
+        Serialization.deserialize(io)
+    catch err
+        error(
+            "checkpoint cannot be read ($(nameof(typeof(err)))). ",
+            "It was probably written with other package versions",
+        )
+    end
+    if saved isa String
+        # Other package versions may fail to read the state, so the identity comes first.
+        check_identity(JSON.parse(saved), identity)
+        saved = Serialization.deserialize(io)
+    else
+        # Older checkpoints hold the identity and the state in one value.
+        check_identity(saved, identity)
     end
     if get(saved, "phase", nothing) == "warmup"
         backend = get(get(request, "backend", Dict()), "id", "turing")
@@ -78,6 +109,7 @@ end
 
 function checkpoint_writer(dir, identity; offset = 0, chain_base = 0, phase = "sampling")
     mkpath(dir)
+    header = JSON.json(merge(identity, Dict("packages" => provenance()["packages"])))
     return function (rng, state, chain, iteration, seq; extra = Dict())
         chain_id = chain + chain_base
         absolute_iteration = iteration + offset
@@ -87,8 +119,7 @@ function checkpoint_writer(dir, identity; offset = 0, chain_base = 0, phase = "s
         isfile(path) && error("checkpoint already exists: $path")
         tmp = tempname(dir)
         saved = merge(
-            identity,
-            Dict(
+            Dict{String,Any}(
                 "chain" => chain_id,
                 "iteration" => phase == "warmup" ? 0 : absolute_iteration,
                 "next_seq" => phase == "warmup" ? 0 : seq + 1,
@@ -98,7 +129,10 @@ function checkpoint_writer(dir, identity; offset = 0, chain_base = 0, phase = "s
             extra,
         )
         try
-            Serialization.serialize(tmp, saved)
+            open(tmp, "w") do io
+                Serialization.serialize(io, header)
+                Serialization.serialize(io, saved)
+            end
             digest = bytes2hex(sha256(read(tmp)))
             mv(tmp, path)
             return Dict("path" => path, "sha256" => digest)
