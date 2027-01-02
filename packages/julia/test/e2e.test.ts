@@ -2424,6 +2424,137 @@ d("julia e2e: juliabugs discrete latents through every sampler", () => {
     }
   }, 900_000);
 
+  it("moves discrete latents that must agree, and warns about counts that cannot", async () => {
+    const path = join(dir, "tied_bugs.jl");
+    writeFileSync(
+      path,
+      `import JuliaBUGS
+
+const model_def = JuliaBUGS.@bugs begin
+    g ~ dbern(0.5)
+    h ~ dbern(g)
+    y ~ dnorm(h, 1)
+    n ~ dpois(5)
+    k ~ dbin(1, n)
+    x ~ dnorm(k, 1)
+end
+
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`,
+    );
+    const env = ENV as NonNullable<typeof ENV>;
+    const mh = { algorithm: "MH", adapt_delta: 0.8 } as const;
+    const samplers: Record<string, ResolvedSpec["sampler"]> = {
+      mh: { ...nuts({ draws: 1000, warmup: 0 }), algorithm: "MH" },
+      gibbs: {
+        ...nuts({ draws: 1000, warmup: 0 }),
+        algorithm: "Gibbs",
+        blocks: ["g", "h", "n", "k"].map((name) => ({ variables: [name], ...mh })),
+      },
+    };
+    for (const [name, sampler] of Object.entries(samplers)) {
+      const outPath = join(dir, `tied_${name}.samples.json`);
+      const result = await runFit(
+        {
+          ...mixtureSpec({ ...sampler, initial_params: { n: 5, k: 5 } }),
+          model: { kind: "file", path, entry: "build_model" },
+          modelPath: path,
+          data: { y: 0.5, x: 5 },
+        },
+        { command: env.command, args: env.args },
+        { spawn: createFitRunner(), projectDir: env.projectDir, outPath },
+      );
+      expect(result.status, result.error).toBe("ok");
+      // y = 0.5 is equally likely under both states.
+      const samples = parseSamples(readFileSync(outPath, "utf8"));
+      expect(Math.abs(pooledMean(samples, "g") - 0.5)).toBeLessThan(0.06);
+      expect(result.warnings?.join()).toMatch(/^n had the same value/);
+    }
+  }, 900_000);
+
+  it("draws a long chain of states whole, and splits one draw that grows too costly", async () => {
+    const program = (body: string) => `import JuliaBUGS
+
+const model_def = JuliaBUGS.@bugs begin
+${body}
+end
+
+build_model(data) = JuliaBUGS.compile(model_def, data)
+`;
+    const env = ENV as NonNullable<typeof ENV>;
+    const fit = async (
+      name: string,
+      body: string,
+      data: Record<string, unknown>,
+      initial_params?: Record<string, number | number[]>,
+      blocks?: string[],
+    ) => {
+      const path = join(dir, `${name}.jl`);
+      const outPath = join(dir, `${name}.samples.json`);
+      writeFileSync(path, program(body));
+      const parallel = "threads";
+      const sampler = {
+        ...nuts({ draws: 100, warmup: 100, initial_params, parallel }),
+        algorithm: blocks ? "Gibbs" : "MH",
+        blocks: blocks?.map((v) => ({ variables: [v], algorithm: "MH", adapt_delta: 0.8 })),
+      };
+      const result = await runFit(
+        {
+          ...mixtureSpec(sampler as ResolvedSpec["sampler"]),
+          model: { kind: "file", path, entry: "build_model" },
+          modelPath: path,
+          data,
+        },
+        { command: env.command, args: env.args },
+        {
+          spawn: createFitRunner(),
+          projectDir: env.projectDir,
+          outPath,
+        },
+      );
+      expect(result.status, result.error).toBe("ok");
+      return { ...result, samples: parseSamples(readFileSync(outPath, "utf8")) };
+    };
+
+    const chain = `    z[1] ~ dbern(0.5)
+    for i in 2:N
+        z[i] ~ dbern(0.1 + 0.8 * z[i - 1])
+    end
+    for i in 1:N
+        y[i] ~ dnorm(z[i], 1)
+    end`;
+    const y = Array.from({ length: 40 }, (_, i) => (i % 8 < 4 ? 0 : 1));
+    expect((await fit("state_chain", chain, { N: 40, y })).warnings).toBeUndefined();
+
+    // n starts at 40, where the k are cheap to draw together, and settles near 100.
+    const growing = `    n ~ dpois(100)
+    for i in 1:2
+        k[i] ~ dbin(0.5, n)
+    end
+    y ~ dnorm(k[1] + k[2], 1)`;
+    const inits = { n: 40, k: [20, 20] };
+    const { warnings } = await fit("growing_range", growing, { y: 100 }, inits);
+    expect(warnings?.join()).toMatch(/some were drawn in groups/);
+    // A block the spec writes is drawn whole.
+    const block = await fit("growing_block", growing, { y: 100 }, inits, ["n", "k"]);
+    expect(block.warnings).toBeUndefined();
+
+    // v is drawn before u, and its probability needs w even though x waits for u.
+    const between = `    u ~ dbern(0.5)
+    x ~ dnorm(u, 1)
+    w ~ dbern(0.5)
+    d = x + 6 * w - 3
+    v ~ dbern(logistic(d))
+    y ~ dnorm(v, 1)`;
+    const { samples } = await fit("value_between", between, { y: 0.5 });
+    let agree = 0;
+    for (let chain = 0; chain < 2; chain++) {
+      const v = chainView(samples, "v", chain);
+      agree += [...chainView(samples, "w", chain)].filter((w, i) => w === v[i]).length;
+    }
+    expect(agree / 200).toBeGreaterThan(0.8);
+  }, 900_000);
+
   it("rejects a Gibbs map that does not cover every parameter", async () => {
     const { result } = await fitMixture("mix_gibbs_partial", {
       ...nuts(),

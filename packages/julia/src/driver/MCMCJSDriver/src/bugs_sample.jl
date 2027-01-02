@@ -41,20 +41,45 @@ function bugs_mh_kernel(model, vns, node_types)
     return JuliaBUGS.AdvancedMH.RWMH([DiscreteUniform(-1, 1) for _ in expanded])
 end
 
-# One block per parameter, each with the kernel its own support calls for. The
-# convenience `Gibbs(model, sampler)` gives every block the same one.
-function bugs_single_site_mh(model)
+const SPLIT_DISCRETE_WARNING =
+    "the finite discrete parameters are too strongly connected to always draw together, so some were drawn in groups. " *
+    "Parameters in different groups that must change together can stay at their starting values, and R-hat cannot show it. " *
+    "Put such parameters in one Gibbs block."
+
+# One exact joint draw of the finite discrete parameters, then one block per remaining
+# parameter with the kernel its own support calls for.
+function bugs_mh(model)
     node_types = bugs_node_types(model)
-    pairs = [
-        vn => bugs_mh_kernel(model, [vn], node_types) for
-        vn in JuliaBUGS.model_parameters(model)
+    parameters = JuliaBUGS.model_parameters(model)
+    finite = filter(vn -> node_types[vn] === :discrete_finite, parameters)
+    pairs = Any[
+        [vn] => bugs_mh_kernel(model, [vn], node_types) for
+        vn in parameters if node_types[vn] !== :discrete_finite
     ]
+    isempty(finite) || pushfirst!(pairs, finite => JointDraw(model, finite))
     return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
+end
+
+was_split(sampler) = any(c -> c isa JointDraw && c.was_split[], values(sampler.sampler_map))
+
+# A count or continuous parameter that no chain ever moved: the same trap as above, in
+# the parameters that cannot be drawn exactly.
+function stuck_parameters_warning(model, chn)
+    node_types = bugs_node_types(model)
+    stuck = filter(JuliaBUGS.model_parameters(model)) do vn
+        node_types[vn] === :discrete_finite && return false
+        draws = chn[FlexiChains.Parameter(vn)]
+        return length(draws) > 1 && all(isequal(first(draws)), draws)
+    end
+    isempty(stuck) && return nothing
+    return "$(join(stuck, ", ")) had the same value in every draw of every chain, " *
+        "so these results may be wrong even where R-hat looks fine."
 end
 
 # One spec block becomes one entry of JuliaBUGS's sampler map, keyed by the
 # block's variables together; gradient blocks must carry their AD backend as a
-# tuple. JuliaBUGS checks that the map covers every parameter exactly once.
+# tuple. JuliaBUGS checks that the map covers every parameter exactly once. Blocks of
+# finite discrete variables are drawn together where that is cheap enough.
 function build_bugs_gibbs(sampler, model)
     adtype = build_adtype(get(sampler, "adtype", "forwarddiff"))
     node_types = bugs_node_types(model)
@@ -67,6 +92,18 @@ function build_bugs_gibbs(sampler, model)
             (bugs_hmc_sampler(block), adtype)
         key => component
     end
+    parameters = JuliaBUGS.model_parameters(model)
+    expand(key) = JuliaBUGS.expand_variables(key isa Vector ? key : [key], parameters)
+    # A block that names nothing in the model is left for JuliaBUGS to refuse.
+    function is_finite(pair)
+        members = expand(first(pair))
+        return !isempty(members) && all(vn -> node_types[vn] === :discrete_finite, members)
+    end
+    finite = expand.(first.(filter(is_finite, pairs)))
+    if !isempty(finite) && allunique(reduce(vcat, finite))
+        vns = reduce(vcat, finite)
+        pairs = Any[filter(!is_finite, pairs); vns => JointDraw(model, vns; groups = finite)]
+    end
     return JuliaBUGS.Gibbs(model, JuliaBUGS.OrderedDict(pairs))
 end
 
@@ -77,9 +114,9 @@ function build_bugs_sampler(sampler, model)
     hmc === nothing || return hmc
     algorithm = get(sampler, "algorithm", "NUTS")
     algorithm == "Slice" && return bugs_slice_sampler(sampler)
-    # Single-site Metropolis over every parameter: the WinBUGS-shaped sampler, and
-    # the route to discrete latents that marginalization declines.
-    algorithm == "MH" && return bugs_single_site_mh(model)
+    # Metropolis over each count and continuous parameter in turn, and the route to
+    # discrete latents that marginalization declines.
+    algorithm == "MH" && return bugs_mh(model)
     algorithm == "Gibbs" && return build_bugs_gibbs(sampler, model)
     return error("the juliabugs backend does not support the $algorithm sampler")
 end
