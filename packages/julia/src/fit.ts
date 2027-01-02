@@ -75,6 +75,11 @@ export interface ChainRun {
 /** How one chain of `runChains` ended. */
 export interface ChainResult extends FitResult {
   chain: number;
+  /**
+   * Set when nothing ran because the model file could change its own global variables, which
+   * the chains would share. `runFit` can still continue each chain in its own process.
+   */
+  reason?: "shared_globals";
 }
 
 /** A fresh request dir under the shared per-user tmp parent. */
@@ -299,13 +304,17 @@ async function spawnDriver(
 }
 
 /** The stage and error of a driver process that failed. */
-function driverFailure(stderr: string, code: number): Pick<FitResult, "stage" | "error"> {
+function driverFailure(
+  stderr: string,
+  code: number,
+): Pick<ChainResult, "stage" | "error" | "reason"> {
   const failure = lastJsonLine(stderr);
   return {
     stage: toStage(failure?.stage),
     error:
       (failure?.error as string) ??
       (stderr.trim().split("\n").pop() || `julia exited with code ${code}`),
+    ...(failure?.reason === "shared_globals" ? { reason: "shared_globals" } : {}),
   };
 }
 
@@ -374,8 +383,11 @@ export async function runFit(
 /**
  * Continues several chains of one checkpointed NUTS fit in a single Julia process, so the
  * model is loaded and compiled once. Each chain's draws are the same as when `runFit`
- * continues it alone, unless the model file changes its own global variables: the chains
- * share them. With `parallel = "threads"` the chains run on Julia's threads, otherwise one
+ * continues it alone. To keep that true, several chains are refused before sampling, with
+ * `reason: "shared_globals"`, when the model file has a global that its code could change:
+ * an array, a `Dict`, a `Ref`, a variable without `const`, or any use of the `global`
+ * keyword. This also refuses a file that only reads such a global. It cannot see state that
+ * a model keeps inside a package it loads, or outside the process, such as in a file. With `parallel = "threads"` the chains run on Julia's threads, otherwise one
  * after another. Every checkpoint is verified before any chain samples. Later, a chain
  * that fails does not stop the others, and chains that finished before a cancel or a crash
  * stay "ok". The results are in the order of `chains`, and `elapsedMs` is the time of the

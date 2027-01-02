@@ -506,6 +506,35 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     await expectChainsContinueTogether(configured, "together-turing");
   }, 900_000);
 
+  it("refuses to share a process when the model could change its own globals", async () => {
+    const env = ENV as NonNullable<typeof ENV>;
+    const path = join(dir, "counting.jl");
+    const counting = MODEL.replace("@model", "const calls = Ref(0)\n\n@model");
+    writeFileSync(path, counting.replace("    mu ~", "    calls[] += 1\n    mu ~"));
+    const batches: DrawBatch[] = [];
+    const results = await runChains(
+      { ...spec(4, 2), modelPath: path },
+      { command: env.command, args: env.args },
+      {
+        spawn: createFitRunner(),
+        projectDir: env.projectDir,
+        checkpointDir: join(dir, "counting"),
+        checkpointScopeSha256: "e".repeat(64),
+        onDraws: (batch) => batches.push(batch),
+      },
+      [0, 1].map((chain) => ({
+        chain,
+        outPath: join(dir, `counting-${chain}.json`),
+        chainCount: 2,
+      })),
+    );
+    for (const result of results) {
+      expect(result).toMatchObject({ status: "error", reason: "shared_globals" });
+      expect(result.error).toContain("`calls`");
+    }
+    expect(batches).toEqual([]);
+  }, 300_000);
+
   it("stops before sampling when one of several checkpoints is not its chain's", async () => {
     const env = ENV as NonNullable<typeof ENV>;
     const configured = spec(4, 2);

@@ -1,6 +1,6 @@
 # MCMC.js one-shot fit driver. Reads a run-request JSON file and runs it via
 # MCMCJSDriver's handle_request. On success a single line of provenance JSON is
-# printed to stdout; failures print one-line JSON to stderr ({error, stage})
+# printed to stdout; failures print one-line JSON to stderr ({error, stage, reason?})
 # and exit nonzero. Progress streams to stderr as {"mcmcjs":"progress"} lines.
 # A request with "chains" prints one {"mcmcjs":"chain"} line to stdout as each ends.
 include(joinpath(@__DIR__, "load.jl"))
@@ -24,7 +24,7 @@ function main()
     if result["ok"]
         print_record(stdout, result["provenance"])
     else
-        print_record(stderr, Dict("error" => result["error"], "stage" => result["stage"]))
+        print_record(stderr, filter(entry -> first(entry) != "ok", result))
         exit(1)
     end
 end
