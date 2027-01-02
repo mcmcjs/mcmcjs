@@ -61,8 +61,10 @@ function resolve_entry(mod, requested)
 end
 
 # Runs one request end to end. Returns {"ok": true, "provenance": ...} or
-# {"ok": false, "error": ..., "stage": ...}; never throws.
-function handle_request(request)
+# {"ok": false, "error": ..., "stage": ...}; never throws. `loaded` is the model file
+# when it is already loaded, from `load_for_chains`. `before_sampling()` is called once
+# the model is built and the checkpoint is read.
+function handle_request(request; loaded = nothing, before_sampling = Returns(nothing))
     out = request["out"]
     mode = get(request, "mode", "fit")
     backend = get(get(request, "backend", Dict()), "id", "turing")
@@ -96,7 +98,12 @@ function handle_request(request)
         backend == "juliabugs" && require_juliabugs(v"0.15", "JuliaBUGS models need")
         Random.seed!(Int(request["seed"]))
         rng = StableRNG(Int(request["seed"]))
-        modelmod = load_model_module(request["model"]["file"]; checkpoint = checkpointing)
+        modelmod = if loaded === nothing
+            load_model_module(request["model"]["file"]; checkpoint = checkpointing)
+        else
+            copy!(Random.default_rng(), loaded.rng)
+            loaded.mod
+        end
         entry = resolve_entry(modelmod, get(request["model"], "entry", nothing))
 
         wire = if mode == "observed"
@@ -203,13 +210,12 @@ function handle_request(request)
                             chain_base = resumed !== nothing ? resumed["chain"] :
                                 chain_selection === nothing ? 0 : chain_selection["index"],
                         ) : nothing
+                    initial_params = Base.invokelatest(bugs_initial_params, model, sampler_conf)
+                    before_sampling()
                     sampled = Base.invokelatest(
                         sample_bugs, model, sampler, warmup, draws, chains, rng;
                         callback = cb, thin = Int(get(request["sampler"], "thin", 1)), threads,
-                        resume = resumed, chain_selection,
-                        initial_params = Base.invokelatest(
-                            bugs_initial_params, model, sampler_conf,
-                        ),
+                        resume = resumed, chain_selection, initial_params,
                     )
                     if sampler isa JuliaBUGS.Gibbs
                         was_split(sampler) && push!(warnings, SPLIT_DISCRETE_WARNING)
@@ -267,7 +273,7 @@ function handle_request(request)
                 chn = Base.invokelatest(
                     build_and_sample, entry, data, sampler, draws, chains, rng;
                     callback = cb, extra, parallel, resume = resumed, chain_selection,
-                    visible_warmup, total_warmup = warmup, warnings,
+                    visible_warmup, total_warmup = warmup, warnings, before_sampling,
                 )
                 vnchain_to_wire(chn; drop_initial = visible_warmup)
             end
@@ -284,4 +290,88 @@ function handle_request(request)
     catch err
         return Dict("ok" => false, "error" => sprint(showerror, err), "stage" => stage)
     end
+end
+
+# Load the model file once for several chains. The file may use the random numbers that
+# the seed starts, so each chain continues from where loading left them.
+function load_for_chains(request)
+    Random.seed!(Int(request["seed"]))
+    mod = load_model_module(request["model"]["file"]; checkpoint = true)
+    return (; mod, rng = copy(Random.default_rng()))
+end
+
+# The request of one chain: its own entry in `chains` over the fields they share.
+function chain_request(request, entry)
+    run = merge(Dict{String,Any}(request), Dict{String,Any}(entry))
+    delete!(run, "chains")
+    return run
+end
+
+# Runs several checkpointed chains of one fit in this process, so the model is loaded and
+# compiled once. Every checkpoint is verified before any chain samples. After that, a
+# chain that fails leaves the others running. Calls `report(chain, result)` as each chain
+# ends, with the result of handle_request. Never throws.
+function handle_chains(report, request)
+    runs = [chain_request(request, entry) for entry in request["chains"]]
+    chain = nothing
+    loaded = try
+        all(run -> haskey(run, "resume_from") || haskey(run, "chain_selection"), runs) ||
+            error("each chain needs a checkpoint or a chain selection")
+        loaded = load_for_chains(request)
+        for run in runs
+            haskey(run, "resume_from") || continue
+            chain = run["chain"]
+            saved = Base.invokelatest(read_checkpoint, run, checkpoint_identity(run))
+            saved["chain"] == chain || error("the checkpoint belongs to chain $(saved["chain"])")
+        end
+        loaded
+    catch err
+        message = sprint(showerror, err)
+        return Dict(
+            "ok" => false, "stage" => "compile",
+            "error" => chain === nothing ? message : "chain $chain: $message",
+        )
+    end
+
+    of = maximum(run -> run["chain"], runs) + 1
+    report_lock = ReentrantLock()
+    function run_chain(run; before_sampling = Returns(nothing))
+        index = run["chain"]
+        label = Dict("chain" => index + 1, "of" => of)
+        result = task_local_storage(() -> handle_request(run; loaded, before_sampling), CHAIN_LABEL, label)
+        result["ok"] || (result["error"] = "chain $index: $(result["error"])")
+        @lock report_lock report(index, result)
+    end
+    if get(request["sampler"], "parallel", "serial") == "threads"
+        # Compiling a JuliaBUGS model and reading a checkpoint define new code. If that
+        # happens while Mooncake builds a gradient for another chain, the gradient fails.
+        # So the chains get ready one by one, and only then sample at the same time.
+        all_ready = Base.Event()
+        slots = Base.Semaphore(Threads.nthreads())
+        @sync begin
+            for run in runs
+                ready = Base.Event()
+                Threads.@spawn begin
+                    sampling = false
+                    function before_sampling()
+                        notify(ready)
+                        wait(all_ready)
+                        Base.acquire(slots)
+                        sampling = true
+                    end
+                    try
+                        run_chain(run; before_sampling)
+                    finally
+                        notify(ready)
+                        sampling && Base.release(slots)
+                    end
+                end
+                wait(ready)
+            end
+            notify(all_ready)
+        end
+    else
+        foreach(run_chain, runs)
+    end
+    return Dict("ok" => true)
 end

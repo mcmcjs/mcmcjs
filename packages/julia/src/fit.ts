@@ -56,6 +56,27 @@ export interface FitIo {
   tmpDir?: string;
 }
 
+/** One chain of a fit that `runChains` continues. */
+export interface ChainRun {
+  /** The chain's original zero-based index. */
+  chain: number;
+  /** Where this chain's samples file is written; its run record goes beside it. */
+  outPath: string;
+  /** Draws to add to this chain; defaults to the spec's `draws`. */
+  draws?: number;
+  /** Continue from this checkpoint of the chain. */
+  resumeFrom?: string;
+  /** Expected SHA-256 of the checkpoint bytes. */
+  resumeSha256?: string;
+  /** Without a checkpoint: run the chain from its start, as one of this many original chains. */
+  chainCount?: number;
+}
+
+/** How one chain of `runChains` ended. */
+export interface ChainResult extends FitResult {
+  chain: number;
+}
+
 /** A fresh request dir under the shared per-user tmp parent. */
 export function makeRequestDir(kind: string): string {
   const parent = sharedTmpParent();
@@ -170,10 +191,61 @@ export function finalizeOkFit(
   };
 }
 
-/** Whether a stdout line is the driver's own provenance record, not model output. */
-function isProvenance(line: string): boolean {
+/** Whether a stdout line is the driver's own record, not model output. */
+function isDriverRecord(line: string): boolean {
   const record = line.startsWith("{") ? lastJsonLine(line) : undefined;
-  return record !== undefined && "julia_version" in record && "manifest_sha256" in record;
+  if (record === undefined) return false;
+  return record.mcmcjs === "chain" || ("julia_version" in record && "manifest_sha256" in record);
+}
+
+function requireCheckpointScope(io: Pick<FitIo, "checkpointScopeSha256">): void {
+  if (!/^[0-9a-f]{64}$/.test(io.checkpointScopeSha256 ?? "")) {
+    throw new Error("checkpointScopeSha256 is required for checkpoints");
+  }
+}
+
+/** Runs the one-shot Julia driver on one request. */
+async function spawnDriver(
+  spec: ResolvedSpec,
+  resolved: { command: string; args: string[] },
+  io: Omit<FitIo, "outPath">,
+  request: Record<string, unknown>,
+): ReturnType<FitRunner> {
+  const { onLog } = io;
+  const ownTmp = io.tmpDir === undefined;
+  const tmp = io.tmpDir ?? makeRequestDir("fit");
+  const requestPath = join(tmp, "request.json");
+  writeFileSync(requestPath, JSON.stringify(request));
+  const args = [
+    ...resolved.args,
+    "--startup-file=no",
+    ...(spec.sampler.parallel === "threads" ? ["--threads=auto"] : []),
+    `--project=${io.projectDir}`,
+    driverPath(),
+    requestPath,
+  ];
+  try {
+    return await io.spawn(resolved.command, args, {
+      onProgress: io.onProgress,
+      onDraws: io.onDraws,
+      onWarmupCheckpoint: io.onWarmupCheckpoint,
+      onLog: onLog && ((line, stream) => void (isDriverRecord(line) || onLog(line, stream))),
+      signal: io.signal,
+    });
+  } finally {
+    if (ownTmp) rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** The stage and error of a driver process that failed. */
+function driverFailure(stderr: string, code: number): Pick<FitResult, "stage" | "error"> {
+  const failure = lastJsonLine(stderr);
+  return {
+    stage: toStage(failure?.stage),
+    error:
+      (failure?.error as string) ??
+      (stderr.trim().split("\n").pop() || `julia exited with code ${code}`),
+  };
 }
 
 /** Runs one inference for a resolved spec on a resolved runtime invocation. */
@@ -205,55 +277,18 @@ export async function runFit(
   ) {
     throw new Error("chainSelection requires one checkpointed chain and a valid original index");
   }
-  if (
-    (io.checkpointDir || io.resumeFrom) &&
-    !/^[0-9a-f]{64}$/.test(io.checkpointScopeSha256 ?? "")
-  ) {
-    throw new Error("checkpointScopeSha256 is required for checkpoints");
-  }
+  if (io.checkpointDir || io.resumeFrom) requireCheckpointScope(io);
 
-  const { onLog } = io;
-  const ownTmp = io.tmpDir === undefined;
-  const tmp = io.tmpDir ?? makeRequestDir("fit");
-  const requestPath = join(tmp, "request.json");
-  writeFileSync(
-    requestPath,
-    JSON.stringify(
-      fitRequest(spec, io.outPath, {
-        streamDraws: io.onDraws !== undefined || io.checkpointDir !== undefined,
-        drawBatchSize: io.drawBatchSize,
-        checkpointDir: io.checkpointDir,
-        checkpointScopeSha256: io.checkpointScopeSha256,
-        resumeFrom: io.resumeFrom,
-        resumeSha256: io.resumeSha256,
-        chainSelection: io.chainSelection,
-      }),
-    ),
-  );
-
-  const args = [
-    ...resolved.args,
-    "--startup-file=no",
-    ...(spec.sampler.parallel === "threads" ? ["--threads=auto"] : []),
-    `--project=${io.projectDir}`,
-    driverPath(),
-    requestPath,
-  ];
-  let stdout: string;
-  let stderr: string;
-  let code: number;
-  let cancelled: boolean | undefined;
-  try {
-    ({ stdout, stderr, code, cancelled } = await io.spawn(resolved.command, args, {
-      onProgress: io.onProgress,
-      onDraws: io.onDraws,
-      onWarmupCheckpoint: io.onWarmupCheckpoint,
-      onLog: onLog && ((line, stream) => void (isProvenance(line) || onLog(line, stream))),
-      signal: io.signal,
-    }));
-  } finally {
-    if (ownTmp) rmSync(tmp, { recursive: true, force: true });
-  }
+  const request = fitRequest(spec, io.outPath, {
+    streamDraws: io.onDraws !== undefined || io.checkpointDir !== undefined,
+    drawBatchSize: io.drawBatchSize,
+    checkpointDir: io.checkpointDir,
+    checkpointScopeSha256: io.checkpointScopeSha256,
+    resumeFrom: io.resumeFrom,
+    resumeSha256: io.resumeSha256,
+    chainSelection: io.chainSelection,
+  });
+  const { stdout, stderr, code, cancelled } = await spawnDriver(spec, resolved, io, request);
   const elapsedMs = Math.round(performance.now() - start);
 
   if (cancelled) {
@@ -261,14 +296,104 @@ export async function runFit(
   }
 
   if (code !== 0 || !existsSync(io.outPath)) {
-    const failure = lastJsonLine(stderr);
-    const stage = toStage(failure?.stage);
-    const error =
-      (failure?.error as string) ??
-      stderr.trim().split("\n").pop() ??
-      `julia exited with code ${code}`;
-    return { status: "error", runtimeRequested, elapsedMs, stage, error };
+    return { status: "error", runtimeRequested, elapsedMs, ...driverFailure(stderr, code) };
   }
 
   return finalizeOkFit(spec, resolved, io, lastJsonLine(stdout), startedAt, elapsedMs);
+}
+
+/**
+ * Continues several chains of one checkpointed NUTS fit in a single Julia process, so the
+ * model is loaded and compiled once. Each chain's draws are the same as when `runFit`
+ * continues it alone, unless the model file changes its own global variables: the chains
+ * share them. With `parallel = "threads"` the chains run on Julia's threads, otherwise one
+ * after another. Every checkpoint is verified before any chain samples. Later, a chain
+ * that fails does not stop the others, and chains that finished before a cancel or a crash
+ * stay "ok". The results are in the order of `chains`, and `elapsedMs` is the time of the
+ * whole process.
+ */
+export async function runChains(
+  spec: ResolvedSpec,
+  resolved: { command: string; args: string[] },
+  io: Omit<
+    FitIo,
+    "outPath" | "recordPath" | "resumeFrom" | "resumeSha256" | "chainSelection" | "checkpointDir"
+  > & { checkpointDir: string },
+  chains: ChainRun[],
+): Promise<ChainResult[]> {
+  const startedAt = new Date().toISOString();
+  const start = performance.now();
+  const runtimeRequested = spec.backend.version;
+
+  requireCheckpointScope(io);
+  if (chains.length === 0 || new Set(chains.map((run) => run.chain)).size !== chains.length) {
+    throw new Error("runChains requires at least one chain, each listed once");
+  }
+  for (const { chain, resumeFrom, resumeSha256, chainCount } of chains) {
+    if (!Number.isInteger(chain) || chain < 0) throw new Error(`invalid chain index: ${chain}`);
+    if ((resumeFrom === undefined) === (chainCount === undefined)) {
+      throw new Error(`chain ${chain} requires either resumeFrom or chainCount`);
+    }
+    if (resumeFrom !== undefined && !resumeSha256) {
+      throw new Error(`chain ${chain}: resumeSha256 is required when resuming a checkpoint`);
+    }
+    if (chainCount !== undefined && !(Number.isInteger(chainCount) && chain < chainCount)) {
+      throw new Error(`chain ${chain} requires a chainCount above its index`);
+    }
+  }
+  if (io.signal?.aborted) {
+    return chains.map(({ chain }) => ({
+      chain,
+      status: "cancelled",
+      runtimeRequested,
+      elapsedMs: 0,
+    }));
+  }
+
+  const specs = chains.map((run) => ({
+    ...spec,
+    sampler: { ...spec.sampler, chains: 1, draws: run.draws ?? spec.sampler.draws },
+  }));
+  const { out: _, ...shared } = fitRequest(spec, "", {
+    streamDraws: true,
+    drawBatchSize: io.drawBatchSize,
+    checkpointDir: io.checkpointDir,
+    checkpointScopeSha256: io.checkpointScopeSha256,
+  });
+  const { stdout, stderr, code, cancelled } = await spawnDriver(spec, resolved, io, {
+    ...shared,
+    chains: chains.map((run, i) => ({
+      chain: run.chain,
+      out: run.outPath,
+      sampler: specs[i]?.sampler,
+      ...(run.resumeFrom
+        ? { resume_from: run.resumeFrom, resume_sha256: run.resumeSha256 }
+        : { chain_selection: { index: run.chain, count: run.chainCount } }),
+    })),
+  });
+  const elapsedMs = Math.round(performance.now() - start);
+
+  const ended = new Map<number, Record<string, unknown>>();
+  for (const line of stdout.split("\n")) {
+    const record = isDriverRecord(line) ? lastJsonLine(line) : undefined;
+    if (record?.mcmcjs === "chain") ended.set(Number(record.chain), record);
+  }
+  return chains.map((run, i): ChainResult => {
+    const { chain, outPath } = run;
+    const record = ended.get(chain);
+    if (record?.ok) {
+      const provenance = record.provenance as Record<string, unknown>;
+      const fit = { outPath, dataFile: io.dataFile, dataSha256: io.dataSha256 };
+      return {
+        chain,
+        ...finalizeOkFit(specs[i] ?? spec, resolved, fit, provenance, startedAt, elapsedMs),
+      };
+    }
+    if (record) {
+      const failure = { stage: toStage(record.stage), error: String(record.error) };
+      return { chain, status: "error", runtimeRequested, elapsedMs, ...failure };
+    }
+    if (cancelled) return { chain, status: "cancelled", runtimeRequested, elapsedMs };
+    return { chain, status: "error", runtimeRequested, elapsedMs, ...driverFailure(stderr, code) };
+  });
 }

@@ -260,6 +260,7 @@ function build_and_sample(
     entry, data, sampler, draws, chains, rng;
     callback = nothing, extra = (;), parallel = "serial", resume = nothing,
     chain_selection = nothing, visible_warmup = 0, total_warmup = 0, warnings = String[],
+    before_sampling = Returns(nothing),
 )
     model = condition_on_data(entry(data), data)
     # Turing before 0.45 defaults to an MCMCChains chain, and 0.50 to no chain at all.
@@ -268,6 +269,7 @@ function build_and_sample(
     ensemble = parallel == "threads" ? MCMCThreads() :
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
+    before_sampling()
     return Logging.with_logger(JSONProgressLogger(warnings)) do
         if chain_selection !== nothing
             seeds = rand(rng, UInt, chain_selection["count"])

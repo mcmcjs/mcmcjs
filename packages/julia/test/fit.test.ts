@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ResolvedSpec } from "@mcmcjs/core";
 import type { FitRunner } from "@mcmcjs/engine";
 import { describe, expect, it } from "vitest";
-import { runFit } from "../src/fit";
+import { runChains, runFit } from "../src/fit";
 
 const SAMPLES = JSON.stringify({
   size: [2, 1, 1],
@@ -332,5 +332,67 @@ describe("runFit", () => {
     expect(result.status).toBe("error");
     expect(result.stage).toBe("write");
     expect(result.error).toMatch(/did not parse/);
+  });
+});
+
+describe("runChains", () => {
+  const io = {
+    projectDir: "/proj",
+    checkpointDir: "/checkpoints",
+    checkpointScopeSha256: "a".repeat(64),
+  };
+  const julia = { command: "/bin/julia", args: [] };
+
+  it("sends every chain in one request", async () => {
+    let request: Record<string, unknown> = {};
+    const spawn: FitRunner = async (_command, args) => {
+      request = JSON.parse(readFileSync(args.at(-1) as string, "utf8"));
+      return { stdout: "", stderr: "", code: 1 };
+    };
+    await runChains(spec(), julia, { ...io, spawn }, [
+      { chain: 2, outPath: "/out/2.json", resumeFrom: "/saved/2.bin", resumeSha256: "h2" },
+      { chain: 0, outPath: "/out/0.json", draws: 5, chainCount: 3 },
+    ]);
+    const { sampler } = spec();
+    expect(request).toMatchObject({ checkpoint_dir: "/checkpoints", data: { J: 8 } });
+    expect(request.chains).toEqual([
+      { chain: 2, out: "/out/2.json", sampler, resume_from: "/saved/2.bin", resume_sha256: "h2" },
+      {
+        chain: 0,
+        out: "/out/0.json",
+        sampler: { ...sampler, draws: 5 },
+        chain_selection: { index: 0, count: 3 },
+      },
+    ]);
+  });
+
+  it("keeps the chains that finished when another fails and the process is killed", async () => {
+    const chains = [0, 1, 2].map((chain) => ({ chain, outPath: out(), chainCount: 3 }));
+    const spawn: FitRunner = async () => {
+      writeFileSync(chains[0]?.outPath as string, SAMPLES);
+      const ok = { mcmcjs: "chain", chain: 0, ok: true, provenance: JSON.parse(PROVENANCE) };
+      const failed = { mcmcjs: "chain", chain: 1, ok: false, stage: "sample", error: "chain 1: x" };
+      const stdout = `${JSON.stringify(ok)}\nmodel output\n${JSON.stringify(failed)}\n`;
+      return { stdout, stderr: "", code: 137 };
+    };
+    const results = await runChains(spec(), julia, { ...io, spawn }, chains);
+    expect(results).toMatchObject([
+      { chain: 0, status: "ok", samplesFile: chains[0]?.outPath, runtimeActual: "1.12.6" },
+      { chain: 1, status: "error", stage: "sample", error: "chain 1: x" },
+      { chain: 2, status: "error", error: "julia exited with code 137" },
+    ]);
+  });
+
+  it("rejects a chain with no way to start, or listed twice", async () => {
+    const spawn: FitRunner = async () => {
+      throw new Error("driver should not be started");
+    };
+    const run = (chains: Parameters<typeof runChains>[3]) =>
+      runChains(spec(), julia, { ...io, spawn }, chains);
+    const chain = { chain: 1, outPath: "/out/1.json" };
+    await expect(run([chain])).rejects.toThrow("chain 1 requires either resumeFrom or chainCount");
+    await expect(run([{ ...chain, resumeFrom: "/1.bin" }])).rejects.toThrow("resumeSha256");
+    const restart = { ...chain, chainCount: 2 };
+    await expect(run([restart, restart])).rejects.toThrow("each listed once");
   });
 });
