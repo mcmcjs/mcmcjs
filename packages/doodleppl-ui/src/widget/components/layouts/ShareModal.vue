@@ -4,6 +4,7 @@ import BaseModal from '../common/BaseModal.vue'
 import BaseInput from '../ui/BaseInput.vue'
 import BaseButton from '../ui/BaseButton.vue'
 import type { Project } from '../../stores/projectStore'
+import { storage } from '../../utils/storage'
 
 const props = defineProps<{
   isOpen: boolean
@@ -38,7 +39,7 @@ const urlHistory = ref<HistoryItem[]>([])
 const projectGraphs = computed(() => props.project?.graphs || [])
 
 // Load history from localStorage
-const storedHistory = localStorage.getItem('doodlebugs-urlHistory')
+const storedHistory = storage.getItem('doodlebugs-urlHistory')
 if (storedHistory) {
   try {
     urlHistory.value = JSON.parse(storedHistory)
@@ -48,7 +49,7 @@ if (storedHistory) {
 }
 
 const saveHistory = () => {
-  localStorage.setItem('doodlebugs-urlHistory', JSON.stringify(urlHistory.value))
+  storage.setItem('doodlebugs-urlHistory', JSON.stringify(urlHistory.value))
 }
 
 const deleteHistoryItem = (index: number) => {

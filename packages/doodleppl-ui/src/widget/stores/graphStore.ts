@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import type { GraphElement } from '../types'
 import { useDataStore } from './dataStore'
+import { storage } from '../utils/storage'
 
 export interface GraphContent {
   graphId: string
@@ -19,14 +20,14 @@ export const useGraphStore = defineStore('graph', () => {
   const graphContentKey = (id: string) => `${storagePrefix.value}-graph-${id}`
 
   const graphContents = ref<Map<string, GraphContent>>(new Map())
-  const currentGraphId = ref<string | null>(localStorage.getItem(currentGraphKey.value) || null)
+  const currentGraphId = ref<string | null>(storage.getItem(currentGraphKey.value) || null)
   const stateVersion = ref(0)
 
   const selectedElement = ref<GraphElement | null>(null)
 
   const setPrefix = (prefix: string) => {
     storagePrefix.value = prefix
-    currentGraphId.value = localStorage.getItem(currentGraphKey.value) || null
+    currentGraphId.value = storage.getItem(currentGraphKey.value) || null
     // Clear in-memory cache to force reload from new prefix if needed
     graphContents.value.clear()
     if (currentGraphId.value) {
@@ -36,9 +37,9 @@ export const useGraphStore = defineStore('graph', () => {
 
   watch(currentGraphId, (newId) => {
     if (newId) {
-      localStorage.setItem(currentGraphKey.value, newId)
+      storage.setItem(currentGraphKey.value, newId)
     } else {
-      localStorage.removeItem(currentGraphKey.value)
+      storage.removeItem(currentGraphKey.value)
     }
   })
 
@@ -108,7 +109,7 @@ export const useGraphStore = defineStore('graph', () => {
   const deleteGraphContent = (graphId: string) => {
     graphContents.value.delete(graphId)
     stateVersion.value++
-    localStorage.removeItem(graphContentKey(graphId))
+    storage.removeItem(graphContentKey(graphId))
     dataStore.deleteGraphData(graphId)
     if (currentGraphId.value === graphId) {
       selectGraph(null)
@@ -116,11 +117,11 @@ export const useGraphStore = defineStore('graph', () => {
   }
 
   const saveGraph = (graphId: string, content: GraphContent) => {
-    localStorage.setItem(graphContentKey(graphId), JSON.stringify(content))
+    storage.setItem(graphContentKey(graphId), JSON.stringify(content))
   }
 
   const loadGraph = (graphId: string): GraphContent | null => {
-    const storedContent = localStorage.getItem(graphContentKey(graphId))
+    const storedContent = storage.getItem(graphContentKey(graphId))
     if (storedContent) {
       try {
         const content: GraphContent = JSON.parse(storedContent)
