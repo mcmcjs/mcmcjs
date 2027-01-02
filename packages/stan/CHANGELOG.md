@@ -1,5 +1,12 @@
 # @mcmcjs/stan
 
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [082a3cd]
+  - @mcmcjs/engine@0.7.5
+
 ## 0.1.17
 
 ### Patch Changes

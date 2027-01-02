@@ -1,5 +1,17 @@
 # @mcmcjs/julia
 
+## 0.24.0
+
+### Minor Changes
+
+- 9d401a5: `runChains` continues several checkpointed Turing or JuliaBUGS NUTS chains in one Julia process, one after another or on threads. The model is loaded and compiled once instead of once per chain. Several chains are refused when the model file has a global variable that its code could change, because they would share it.
+
+### Patch Changes
+
+- 082a3cd: A fit with `onDraws` now ends with an error that names the chain when a streamed draw batch did not arrive. It used to report success with draws missing from the stream. The samples file was always complete. Fits whose model prints more than 64 MB keep their warnings and run details.
+- Updated dependencies [082a3cd]
+  - @mcmcjs/engine@0.7.5
+
 ## 0.23.15
 
 ### Patch Changes
