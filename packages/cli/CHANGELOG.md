@@ -1,5 +1,16 @@
 # mcmcjs
 
+## 0.36.24
+
+### Patch Changes
+
+- Updated dependencies [9d401a5]
+- Updated dependencies [082a3cd]
+- Updated dependencies [082a3cd]
+  - @mcmcjs/julia@0.24.0
+  - @mcmcjs/engine@0.7.5
+  - @mcmcjs/stan@0.1.18
+
 ## 0.36.23
 
 ### Patch Changes
