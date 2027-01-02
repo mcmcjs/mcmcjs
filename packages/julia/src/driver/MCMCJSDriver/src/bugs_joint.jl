@@ -33,7 +33,7 @@ const WHOLE_BLOCK_LIMIT = 1.0e6
 
 # `groups` are the spec's blocks; a single one is the whole draw.
 function JointDraw(model, vns; groups = Vector{VarName}[])
-    require_juliabugs(v"0.17", "drawing discrete parameters needs")
+    require_juliabugs(v"0.17.1", "drawing discrete parameters needs")
     limit = length(groups) == 1 ? WHOLE_BLOCK_LIMIT : joint_limit(model, vns)
     others = setdiff(JuliaBUGS.model_parameters(model), vns)
     block = isempty(others) ? model : JuliaBUGS.AbstractPPL.condition(model, others)

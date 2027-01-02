@@ -35,7 +35,7 @@ end
 # walk. `Gibbs` draws a finite discrete block exactly instead, whatever it is
 # given here.
 function bugs_mh_kernel(model, vns, node_types)
-    require_juliabugs(v"0.17", "MH needs")
+    require_juliabugs(v"0.17.1", "MH needs")
     expanded = JuliaBUGS.expand_variables(vns, model.graph_evaluation_data.model_parameters)
     all(vn -> get(node_types, vn, :continuous) === :discrete_infinite, expanded) ||
         return JuliaBUGS.AdvancedMH.RobustAdaptiveMetropolis()
@@ -84,6 +84,11 @@ end
 function build_bugs_gibbs(sampler, model)
     adtype = build_adtype(get(sampler, "adtype", "forwarddiff"))
     node_types = bugs_node_types(model)
+    # Older versions run a discrete parameter in a NUTS or Slice block and never move it.
+    all(vn -> node_types[vn] === :continuous, JuliaBUGS.model_parameters(model)) ||
+        require_juliabugs(v"0.17.1", "Gibbs with discrete parameters needs")
+    all(block -> get(block, "algorithm", "NUTS") in ("MH", "Slice"), sampler["blocks"]) ||
+        require_juliabugs(v"0.16", "NUTS and HMC blocks in Gibbs need")
     pairs = map(sampler["blocks"]) do block
         vars = [parse_varname(v) for v in block["variables"]]
         key = length(vars) == 1 ? vars[1] : vars
