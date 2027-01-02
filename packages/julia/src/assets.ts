@@ -1,6 +1,7 @@
 import driver from "./driver/driver.jl";
 import load from "./driver/load.jl";
 import driverProject from "./driver/MCMCJSDriver/Project.toml";
+import bugsJoint from "./driver/MCMCJSDriver/src/bugs_joint.jl";
 import bugsModel from "./driver/MCMCJSDriver/src/bugs_model.jl";
 import bugsPosterior from "./driver/MCMCJSDriver/src/bugs_posterior.jl";
 import bugsSample from "./driver/MCMCJSDriver/src/bugs_sample.jl";
@@ -27,6 +28,7 @@ export const JULIA_ASSETS: Record<string, string> = {
   "MCMCJSDriver/src/samples.jl": samples,
   "MCMCJSDriver/src/turing.jl": turing,
   "MCMCJSDriver/src/bugs_model.jl": bugsModel,
+  "MCMCJSDriver/src/bugs_joint.jl": bugsJoint,
   "MCMCJSDriver/src/bugs_sample.jl": bugsSample,
   "MCMCJSDriver/src/bugs_posterior.jl": bugsPosterior,
   "MCMCJSDriver/src/checkpoints.jl": checkpoints,

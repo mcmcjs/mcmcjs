@@ -202,7 +202,7 @@ function handle_request(request)
                             chain_base = resumed !== nothing ? resumed["chain"] :
                                 chain_selection === nothing ? 0 : chain_selection["index"],
                         ) : nothing
-                    Base.invokelatest(
+                    sampled = Base.invokelatest(
                         sample_bugs, model, sampler, warmup, draws, chains, rng;
                         callback = cb, thin = Int(get(request["sampler"], "thin", 1)), threads,
                         resume = resumed, chain_selection,
@@ -210,6 +210,12 @@ function handle_request(request)
                             bugs_initial_params, model, sampler_conf,
                         ),
                     )
+                    if sampler isa JuliaBUGS.Gibbs
+                        was_split(sampler) && push!(warnings, SPLIT_DISCRETE_WARNING)
+                        stuck = Base.invokelatest(stuck_parameters_warning, model, sampled)
+                        stuck === nothing || push!(warnings, stuck)
+                    end
+                    sampled
                 end
                 vnchain_to_wire(chn; keep = bugs_column_filter(request, model))
             else
