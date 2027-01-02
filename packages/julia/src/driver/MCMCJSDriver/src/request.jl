@@ -93,6 +93,7 @@ function handle_request(request)
             count > 0 && 0 <= index < count || error("invalid chain selection")
             chain_selection = Dict("index" => index, "count" => count)
         end
+        backend == "juliabugs" && require_juliabugs(v"0.15", "JuliaBUGS models need")
         Random.seed!(Int(request["seed"]))
         rng = StableRNG(Int(request["seed"]))
         modelmod = load_model_module(request["model"]["file"]; checkpoint = checkpointing)
