@@ -137,7 +137,7 @@ export function managedProjectReady(
  * requested. Unpinned packages resolve to the newest compatible version, which is
  * what mcmcjs needs: a `version` here is an exact range, not a floor, so pinning
  * a minimum is not expressible. Features mcmcjs relies on (auto-marginalization
- * from JuliaBUGS 0.12, and the Metropolis kernels it exposes from 0.17) therefore
+ * from JuliaBUGS 0.12, and the Metropolis kernels it exposes from 0.17.1) therefore
  * assume an unpinned resolve; an explicit pin to something older fails loudly,
  * either in the generated model file or when the sampler is built.
  */
