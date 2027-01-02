@@ -75,6 +75,11 @@ export interface ChainRun {
 /** How one chain of `runChains` ended. */
 export interface ChainResult extends FitResult {
   chain: number;
+  /**
+   * Set when nothing ran because the model file could change its own global variables, which
+   * the chains would share. `runFit` can still continue each chain in its own process.
+   */
+  reason?: "shared_globals";
 }
 
 /** A fresh request dir under the shared per-user tmp parent. */
@@ -208,25 +213,25 @@ function requireCheckpointScope(io: Pick<FitIo, "checkpointScopeSha256">): void 
 
 /** Counts the draw batches that reach `onDraws`, to compare with what the driver sent. */
 function countBatches(onDraws: FitIo["onDraws"]) {
-  const received = new Map<number, number>();
+  const received = new Map<number, Set<number>>();
   return {
     onDraws:
       onDraws &&
       ((batch: DrawBatch) => {
-        received.set(batch.chain, (received.get(batch.chain) ?? 0) + 1);
+        received.set(batch.chain, (received.get(batch.chain) ?? new Set()).add(batch.seq));
         return onDraws(batch);
       }),
     /** Turns an "ok" into an error when a batch of one of these chains is missing. */
     check(result: FitResult, provenance?: Record<string, unknown>, only?: number): FitResult {
       if (!onDraws || result.status !== "ok") return result;
-      const sent = Object.entries((provenance?.draw_batches ?? {}) as Record<string, number>);
-      for (const [name, count] of sent) {
+      const sent = Object.entries((provenance?.draw_batches ?? {}) as Record<string, number[]>);
+      for (const [name, seqs] of sent) {
         const chain = Number(name);
-        const missing = count - (received.get(chain) ?? 0);
+        const missing = seqs.filter((seq) => !received.get(chain)?.has(seq)).length;
         if (missing === 0 || (only !== undefined && chain !== only)) continue;
         const { runtimeRequested, runtimeActual, elapsedMs } = result;
         const error =
-          `chain ${chain}: ${missing} of ${count} streamed draw batches did not arrive. ` +
+          `chain ${chain}: ${missing} of ${seqs.length} streamed draw batches did not arrive. ` +
           `The samples file is complete: ${result.samplesFile}`;
         return {
           status: "error",
@@ -299,13 +304,17 @@ async function spawnDriver(
 }
 
 /** The stage and error of a driver process that failed. */
-function driverFailure(stderr: string, code: number): Pick<FitResult, "stage" | "error"> {
+function driverFailure(
+  stderr: string,
+  code: number,
+): Pick<ChainResult, "stage" | "error" | "reason"> {
   const failure = lastJsonLine(stderr);
   return {
     stage: toStage(failure?.stage),
     error:
       (failure?.error as string) ??
       (stderr.trim().split("\n").pop() || `julia exited with code ${code}`),
+    ...(failure?.reason === "shared_globals" ? { reason: "shared_globals" } : {}),
   };
 }
 
@@ -374,9 +383,16 @@ export async function runFit(
 /**
  * Continues several chains of one checkpointed NUTS fit in a single Julia process, so the
  * model is loaded and compiled once. Each chain's draws are the same as when `runFit`
- * continues it alone, unless the model file changes its own global variables: the chains
- * share them. With `parallel = "threads"` the chains run on Julia's threads, otherwise one
- * after another. Every checkpoint is verified before any chain samples. Later, a chain
+ * continues it alone. To keep that true, several chains are refused before sampling, with
+ * `reason: "shared_globals"`, when the model file has a global that its code could change:
+ * an array, a `Dict`, a `Ref`, or any use of the `global` keyword. A variable without `const`
+ * counts when the file also uses `include`, `eval` or `setglobal!`. This also refuses a file
+ * that only reads such a global. Not detected are state inside a package, in task-local
+ * storage or outside the process, a function that an included file replaces with `global`,
+ * an array that `@eval` places into a method, and changes to a constant `Expr`.
+ *
+ * With `parallel = "threads"` the chains run on Julia's threads, otherwise one after
+ * another. Every checkpoint is verified before any chain samples. Later, a chain
  * that fails does not stop the others, and chains that finished before a cancel or a crash
  * stay "ok". The results are in the order of `chains`, and `elapsedMs` is the time of the
  * whole process.

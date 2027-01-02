@@ -288,7 +288,7 @@ function handle_request(request; loaded = nothing, before_sampling = Returns(not
         end
         mv(tmp, out; force = true)
 
-        sent = lock(() -> copy(SENT_BATCHES), PROGRESS_IO_LOCK)
+        sent = lock(() -> deepcopy(SENT_BATCHES), PROGRESS_IO_LOCK)
         details = Dict("warnings" => warnings, "draw_batches" => sent)
         return Dict("ok" => true, "provenance" => merge(provenance(), details))
     catch err
@@ -302,6 +302,65 @@ function load_for_chains(request)
     Random.seed!(Int(request["seed"]))
     mod = load_model_module(request["model"]["file"]; checkpoint = true)
     return (; mod, rng = copy(Random.default_rng()))
+end
+
+# Whether code that holds `value` could change it in place. An `Expr`, such as the program
+# that `@bugs` returns, is only read.
+changeable(::Union{Type,Module,Symbol,AbstractString,Expr}) = false
+function changeable(value)
+    ismutable(value) && return true
+    return any(1:nfields(value)) do i
+        isdefined(value, i) && changeable(getfield(value, i))
+    end
+end
+
+# The name of a global of the model file that its code could change, or nothing. It can
+# name one that is only read, such as a table in an array. A variable without `const` counts
+# only when `reassigns` says that the file has code that could give it another value.
+function changeable_global(mod, reassigns)
+    for name in names(mod; all = true)
+        # Julia keeps the docstrings of a module in this constant.
+        name === Base.Docs.META && continue
+        # Declared, but given a value only later.
+        isdefined(mod, name) || return string(name)
+        value = getfield(mod, name)
+        if value isa Module
+            value !== mod && parentmodule(value) === mod || continue
+            inner = changeable_global(value, reassigns)
+            inner === nothing || return "$name.$inner"
+        elseif changeable(value) ||
+               (reassigns && !isconst(mod, name) && !(value isa Union{Function,Type}))
+            return string(name)
+        end
+    end
+    return nothing
+end
+
+mentions(found, ex) = found(ex)
+mentions(found, ex::QuoteNode) = mentions(found, ex.value)
+mentions(found, ex::Expr) = found(ex) || any(arg -> mentions(found, arg), ex.args)
+
+# Besides the `global` keyword, these can give a global another value. An included file is
+# not read, so it could hold any of them.
+const REASSIGNING = (
+    :setglobal!, :swapglobal!, :modifyglobal!, :replaceglobal!,
+    :eval, Symbol("@eval"), :include, :include_string,
+)
+
+struct SharedGlobalsError <: Exception
+    name::String
+end
+Base.showerror(io::IO, err::SharedGlobalsError) = print(
+    io, "the chains cannot share one process, because the model file could change its global ",
+    err.name, " while it runs",
+)
+
+function check_globals(mod, path)
+    code = endswith(lowercase(path), ".bugs") ? nothing : Meta.parseall(read(path, String))
+    name = Base.invokelatest(changeable_global, mod, mentions(in(REASSIGNING), code))
+    name === nothing || throw(SharedGlobalsError("`$name`"))
+    # Giving a function or type another value takes the keyword too.
+    mentions(ex -> Meta.isexpr(ex, :global), code) && throw(SharedGlobalsError("variables"))
 end
 
 # The request of one chain: its own entry in `chains` over the fields they share.
@@ -322,6 +381,7 @@ function handle_chains(report, request)
         all(run -> haskey(run, "resume_from") || haskey(run, "chain_selection"), runs) ||
             error("each chain needs a checkpoint or a chain selection")
         loaded = load_for_chains(request)
+        length(runs) > 1 && check_globals(loaded.mod, request["model"]["file"])
         for run in runs
             haskey(run, "resume_from") || continue
             chain = run["chain"]
@@ -331,10 +391,12 @@ function handle_chains(report, request)
         loaded
     catch err
         message = sprint(showerror, err)
-        return Dict(
+        failure = Dict(
             "ok" => false, "stage" => "compile",
             "error" => chain === nothing ? message : "chain $chain: $message",
         )
+        err isa SharedGlobalsError && (failure["reason"] = "shared_globals")
+        return failure
     end
 
     of = maximum(run -> run["chain"], runs) + 1
