@@ -501,7 +501,9 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
   it("continues several Turing chains in one process while the model prints, with unchanged draws", async () => {
     const path = join(dir, "printing.jl");
     // No newline, so the driver's own records have to start one.
-    writeFileSync(path, MODEL.replace("    mu ~", '    print("."); print(stderr, ".")\n    mu ~'));
+    const printing = MODEL.replace("    mu ~", '    print("."); print(stderr, ".")\n    mu ~');
+    // Neither the docstring nor a variable that nothing reassigns stops the chains from sharing.
+    writeFileSync(path, printing.replace("@model", 'scale = 5\n\n"Eight schools."\n@model'));
     const configured = { ...spec(12, 3), modelPath: path };
     await expectChainsContinueTogether(configured, "together-turing");
   }, 900_000);

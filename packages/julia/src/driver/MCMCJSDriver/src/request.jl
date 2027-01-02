@@ -315,27 +315,37 @@ function changeable(value)
 end
 
 # The name of a global of the model file that its code could change, or nothing. It can
-# name one that is only read, such as a table in an array. It cannot see state that the
-# model keeps in a package or outside the process.
-function changeable_global(mod)
+# name one that is only read, such as a table in an array. A variable without `const` counts
+# only when `reassigns` says that the file has code that could give it another value.
+function changeable_global(mod, reassigns)
     for name in names(mod; all = true)
+        # Julia keeps the docstrings of a module in this constant.
+        name === Base.Docs.META && continue
         # Declared, but given a value only later.
         isdefined(mod, name) || return string(name)
         value = getfield(mod, name)
         if value isa Module
             value !== mod && parentmodule(value) === mod || continue
-            inner = changeable_global(value)
+            inner = changeable_global(value, reassigns)
             inner === nothing || return "$name.$inner"
-        elseif changeable(value) || !(isconst(mod, name) || value isa Union{Function,Type})
+        elseif changeable(value) ||
+               (reassigns && !isconst(mod, name) && !(value isa Union{Function,Type}))
             return string(name)
         end
     end
     return nothing
 end
 
-# Giving a function or type another value takes the `global` keyword.
-assigns_global(::Any) = false
-assigns_global(ex::Expr) = ex.head === :global || any(assigns_global, ex.args)
+mentions(found, ex) = found(ex)
+mentions(found, ex::QuoteNode) = mentions(found, ex.value)
+mentions(found, ex::Expr) = found(ex) || any(arg -> mentions(found, arg), ex.args)
+
+# Besides the `global` keyword, these can give a global another value. An included file is
+# not read, so it could hold any of them.
+const REASSIGNING = (
+    :setglobal!, :swapglobal!, :modifyglobal!, :replaceglobal!,
+    :eval, Symbol("@eval"), :include, :include_string,
+)
 
 struct SharedGlobalsError <: Exception
     name::String
@@ -346,10 +356,11 @@ Base.showerror(io::IO, err::SharedGlobalsError) = print(
 )
 
 function check_globals(mod, path)
-    name = Base.invokelatest(changeable_global, mod)
+    code = endswith(lowercase(path), ".bugs") ? nothing : Meta.parseall(read(path, String))
+    name = Base.invokelatest(changeable_global, mod, mentions(in(REASSIGNING), code))
     name === nothing || throw(SharedGlobalsError("`$name`"))
-    endswith(lowercase(path), ".bugs") && return
-    assigns_global(Meta.parseall(read(path, String))) && throw(SharedGlobalsError("variables"))
+    # Giving a function or type another value takes the keyword too.
+    mentions(ex -> Meta.isexpr(ex, :global), code) && throw(SharedGlobalsError("variables"))
 end
 
 # The request of one chain: its own entry in `chains` over the fields they share.

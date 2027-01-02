@@ -385,10 +385,14 @@ export async function runFit(
  * model is loaded and compiled once. Each chain's draws are the same as when `runFit`
  * continues it alone. To keep that true, several chains are refused before sampling, with
  * `reason: "shared_globals"`, when the model file has a global that its code could change:
- * an array, a `Dict`, a `Ref`, a variable without `const`, or any use of the `global`
- * keyword. This also refuses a file that only reads such a global. It cannot see state that
- * a model keeps inside a package it loads, or outside the process, such as in a file. With `parallel = "threads"` the chains run on Julia's threads, otherwise one
- * after another. Every checkpoint is verified before any chain samples. Later, a chain
+ * an array, a `Dict`, a `Ref`, or any use of the `global` keyword. A variable without `const`
+ * counts when the file also uses `include`, `eval` or `setglobal!`. This also refuses a file
+ * that only reads such a global. Not detected are state inside a package, in task-local
+ * storage or outside the process, a function that an included file replaces with `global`,
+ * an array that `@eval` places into a method, and changes to a constant `Expr`.
+ *
+ * With `parallel = "threads"` the chains run on Julia's threads, otherwise one after
+ * another. Every checkpoint is verified before any chain samples. Later, a chain
  * that fails does not stop the others, and chains that finished before a cancel or a crash
  * stay "ok". The results are in the order of `chains`, and `elapsedMs` is the time of the
  * whole process.
