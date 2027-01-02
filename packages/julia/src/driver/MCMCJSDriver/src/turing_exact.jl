@@ -1,18 +1,27 @@
-# The exact draw of a Turing model's finite discrete parameters.
+# The draw of a Turing model's finite discrete parameters from their exact conditionals.
 
-# This `Gibbs` component draws each finite discrete parameter from its full conditional
-# distribution by evaluating the model at every value. Parameters that share a term of the
-# log density are drawn together: two that must agree can only change together, so
-# updating them one at a time leaves every chain on its starting values, which R-hat
-# cannot see.
+# This `Gibbs` component draws each group of parameters that depend on each other from its
+# exact conditional distribution, by evaluating the model at every combination of their
+# values. Two that must agree can only change together, so updating them one at a time
+# leaves every chain on its starting values, which R-hat cannot see.
+#
+# Any grouping leaves the posterior unchanged, but one that misses a dependence can keep a
+# chain where it is. So few enough combinations are drawn together whatever they depend on,
+# the search for dependence goes on during the run, and each draw also proposes new values
+# for all the parameters from their prior, as `MH` does.
 struct ExactDraw <: Turing.AbstractMCMC.AbstractSampler
+    names::Vector{VarName}
     limit::Int
 end
 
 # The most combinations of values one draw may visit, each an evaluation of the model.
 const EXACT_DRAW_LIMIT = 5_000
 
-const EXACT_PROBES = 5
+# Up to this many, all the parameters are one group.
+const ONE_GROUP_LIMIT = 64
+
+const LINK_PROBES = 5
+const MAX_PAIRS = 1_000
 
 # The values a distribution can take, or `nothing` when they can't be listed.
 finite_values(_) = nothing
@@ -58,9 +67,10 @@ mutable struct Choice
 end
 
 # One evaluation of the model: the value of each discrete parameter, the values each one
-# could take, and every term of the log density under a name that is the same in each
-# evaluation. Parameters in `group` take the values in `path`, which grows as the model
-# reaches them, because the values of one can depend on another.
+# could take, and every term of the log density, by the variable it belongs to. A term with
+# no variable, such as `@addlogprob!`, has a name only when it is -Inf: the term before it.
+# Parameters in `group` take the values in `path`, which grows as the model reaches them,
+# because the values of one can depend on another.
 mutable struct Evaluation <: Turing.DynamicPPL.AbstractInitStrategy
     sites::Dict{VarName,UnitRange{Int}}
     values::Vector{Any}
@@ -71,7 +81,7 @@ mutable struct Evaluation <: Turing.DynamicPPL.AbstractInitStrategy
     depth::Int
     names::Vector{Any}
     terms::Vector{Float64}
-    unnamed::Int
+    last_name::Any
     logp::Float64
     impossible::Int
 end
@@ -79,7 +89,7 @@ end
 function Evaluation(sites, values, group = Int[], path = Choice[])
     return Evaluation(
         sites, copy(values), Vector{Any}(nothing, length(values)), Int[], group, path, 0,
-        Any[], Float64[], 0, 0.0, 0,
+        Any[], Float64[], nothing, 0.0, 0,
     )
 end
 
@@ -87,11 +97,11 @@ function Turing.DynamicPPL.init(_rng::Random.AbstractRNG, vn::VarName, dist::Dis
     sites = get(run.sites, vn, nothing)
     parts = independent_parts(dist)
     (sites === nothing || parts === nothing || length(parts) != length(sites)) &&
-        error(changing_parameters(vn))
+        throw(ChangingParameter(vn))
     T = eltype(dist)
     for (site, part) in zip(sites, parts)
         options = finite_values(part)
-        options === nothing && error(changing_parameters(vn))
+        options === nothing && throw(ChangingParameter(vn))
         run.options[site] = options
         push!(run.reached, site)
         site in run.group || continue
@@ -109,26 +119,29 @@ function Turing.DynamicPPL.init(_rng::Random.AbstractRNG, vn::VarName, dist::Dis
 end
 
 function add_term!(run::Evaluation, name, value)
-    isnan(value) && error("the log density is NaN at $(name_of(name))")
-    value == Inf && error("the log density is infinite at $(name_of(name))")
-    push!(run.names, name)
+    at = name === nothing ? "a term of the model" : first(name)
+    isnan(value) && error("the log density is NaN at $at")
+    value == Inf && error("the log density is infinite at $at")
+    name === nothing || (run.last_name = name)
+    push!(run.names, name === nothing && value == -Inf ? (:impossible, run.last_name) : name)
     push!(run.terms, value)
     value == -Inf ? (run.impossible += 1) : (run.logp += value)
     return
 end
-name_of(name::Tuple) = first(name) isa VarName ? string(first(name)) : "a term of the model"
 
 function add_terms!(run::Evaluation, dist, value, vn)
-    name = vn isa VarName ? vn : (run.unnamed += 1)
-    add_parts!(run, independent_parts(dist), dist, value, name)
+    parts = independent_parts(dist)
+    named(i) = vn isa VarName ? (vn, i) : nothing
+    if parts === nothing || length(parts) != length(value)
+        add_term!(run, named(0), Distributions.loglikelihood(dist, value))
+    else
+        add_parts!(run, parts, value, named)
+    end
     return
 end
-add_parts!(run, ::Nothing, dist, value, name) =
-    add_term!(run, (name, 0), Distributions.loglikelihood(dist, value))
-function add_parts!(run, parts, dist, value, name)
-    length(parts) == length(value) || return add_parts!(run, nothing, dist, value, name)
+function add_parts!(run, parts, value, named)
     for (i, (part, x)) in enumerate(zip(parts, value))
-        add_term!(run, (name, i), logpdf(part, x))
+        add_term!(run, named(i), logpdf(part, x))
     end
 end
 
@@ -149,9 +162,21 @@ function Turing.DynamicPPL.accumulate_observe!!(acc::TermAccumulator{name}, dist
     return acc
 end
 function Turing.DynamicPPL.acclogp(acc::TermAccumulator, value)
-    acc.run.unnamed += 1
-    add_term!(acc.run, (acc.run.unnamed, 0), value)
+    add_term!(acc.run, nothing, value)
     return acc
+end
+
+# Before 0.49, Turing fails to store a parameter of another block that the model adds.
+added_parameter(_) = nothing
+function added_parameter(err::MethodError)
+    err.f === convert && length(err.args) == 2 || return nothing
+    type, values = err.args
+    type isa Type && type <: Turing.DynamicPPL.VarNamedTuple || return nothing
+    values isa Turing.DynamicPPL.VarNamedTuple || return nothing
+    known = Base.unwrap_unionall(type).parameters[1]
+    known isa Tuple || return nothing
+    added = filter(vn -> !(Turing.DynamicPPL.getsym(vn) in known), collect(VarName, keys(values)))
+    return isempty(added) ? nothing : first(added)
 end
 
 function evaluate!(run::Evaluation, model)
@@ -161,15 +186,24 @@ function evaluate!(run::Evaluation, model)
             Random.default_rng(), model, Turing.DynamicPPL.OnlyAccsVarInfo(accs), run, Turing.DynamicPPL.UnlinkAll(),
         )
     catch err
+        added = added_parameter(err)
+        added === nothing || throw(ChangingParameter(added))
         # Past a term with zero density, a value may be out of bounds for the code after it.
         (run.impossible > 0 && !(err isa InterruptException)) || rethrow()
     end
     return run
 end
 
-changing_parameters(vn) =
-    "the discrete parameters change whether $vn exists, its length or its kind of distribution, so they " *
-    "cannot be drawn exactly; put them and $vn in one Gibbs block with PG"
+# A parameter that exists, or has the same values to choose from, only for some values of
+# the discrete ones.
+struct ChangingParameter <: Exception
+    vn::VarName
+end
+Base.showerror(io::IO, err::ChangingParameter) = print(
+    io, "the discrete parameters in an MH block decide whether $(err.vn) exists, its length or its ",
+    "kind of distribution; put them and $(err.vn) in one Gibbs block",
+)
+owns(sampler::ExactDraw, vn) = any(own -> Turing.DynamicPPL.subsumes(own, vn), sampler.names)
 
 mutable struct ExactDrawState
     sites::Dict{VarName,UnitRange{Int}}
@@ -181,6 +215,7 @@ mutable struct ExactDrawState
     owners::Dict{Any,Int}
     links::Vector{Tuple{Int,Int}}
     others::Set{VarName}
+    sweeps::Int
     impossible::Int
 end
 
@@ -195,9 +230,10 @@ function group_name(state, group)
     return length(group) > 3 ? "$shown and $(length(group) - 3) more" : shown
 end
 
-# Record the terms that changed between two evaluations as depending on `site`.
+# Record the named terms that changed between two evaluations as depending on `site`.
 function record_links!(state, site, before, after)
     claim(name) = begin
+        name === nothing && return
         owner = get!(state.owners, name, site)
         state.labels[owner] == state.labels[site] || push!(state.links, (owner, site))
     end
@@ -209,8 +245,8 @@ function record_links!(state, site, before, after)
     end
     # A model may return early once its density is zero, which says nothing about the
     # terms it did not reach.
-    old = Dict(zip(before.names, before.terms))
-    new = Dict(zip(after.names, after.terms))
+    named(run) = Dict(name => term for (name, term) in zip(run.names, run.terms) if name !== nothing)
+    old, new = named(before), named(after)
     for name in union(keys(old), keys(new))
         if haskey(old, name) && haskey(new, name)
             old[name] == new[name] || claim(name)
@@ -235,11 +271,11 @@ function check_same_parameters(state, before, after)
     after.impossible == 0 || return
     if length(after.reached) != length(state.values)
         missed = setdiff(eachindex(state.values), after.reached)
-        error(changing_parameters(site_name(state, first(missed))))
+        throw(ChangingParameter(first(vn for (vn, sites) in state.sites if first(missed) in sites)))
     end
     (before.impossible > 0 || before.names == after.names) && return
-    for (name, _) in symdiff(before.names, after.names)
-        name isa VarName && name in state.others && error(changing_parameters(name))
+    for name in symdiff(before.names, after.names)
+        name !== nothing && first(name) in state.others && throw(ChangingParameter(first(name)))
     end
     return
 end
@@ -263,7 +299,7 @@ function draw_group(rng, model, state, group, current, limit)
     ]
     too_many() = error(
         "the discrete parameters $(group_name(state, group)) depend on each other and have more than " *
-        "$limit combinations of values, too many to draw together; use PG for their Gibbs block",
+        "$limit combinations of values, too many to draw together; use PG with many particles for their Gibbs block",
     )
     prod(choice -> Float64(length(choice.values)), path; init = 1.0) <= limit || too_many()
     weight(run) = run.logp - log(randexp(rng))
@@ -284,68 +320,151 @@ function draw_group(rng, model, state, group, current, limit)
     return best
 end
 
-# Look for parameters that share a term at scattered values, since some links only show
+# The evaluation at other values, or `nothing` where the model fails: some values are out of
+# bounds for it until their group is known.
+function try_values(model, state, values)
+    try
+        return evaluate!(Evaluation(state.sites, values), model)
+    catch err
+        err isa Union{InterruptException,ChangingParameter} && rethrow()
+        return nothing
+    end
+end
+
+# Link the parameters that share a term at scattered values, since some links only show
 # away from the starting values.
 function probe_links!(rng, model, state)
-    for _ in 1:EXACT_PROBES
+    for _ in 1:LINK_PROBES
         start = evaluate!(Evaluation(state.sites, state.values), model)
         for site in start.reached
             rand(rng, Bool) && (start.values[site] = rand(rng, start.options[site]))
         end
-        start = try
-            evaluate!(Evaluation(state.sites, start.values), model)
-        catch err
-            err isa InterruptException && rethrow()
-            continue
-        end
+        start = try_values(model, state, start.values)
+        start === nothing && continue
         for site in start.reached
             others = filter(!isequal(start.values[site]), collect(Any, start.options[site]))
             length(others) > 10 && (others = rand(rng, others, 10))
             for value in others
-                run = Evaluation(state.sites, start.values, [site], [Choice([value], 1)])
-                try
-                    record_links!(state, site, start, evaluate!(run, model))
-                catch err
-                    err isa InterruptException && rethrow()
-                end
+                values = copy(start.values)
+                values[site] = value
+                run = try_values(model, state, values)
+                run === nothing || record_links!(state, site, start, run)
             end
         end
+        merge_links!(state)
+        find_interactions!(rng, model, state, start)
     end
     return
 end
 
-function Turing.AbstractMCMC.step(
-    rng::Random.AbstractRNG, model::Turing.DynamicPPL.Model, ::ExactDraw; initial_params, kwargs...,
-)
+# Link the parameters whose changes do not add up in the log density. This finds a pair
+# where each change is impossible without the other, and a dependence inside terms with no
+# name. Every pair is tried when there are few; otherwise sets of parameters, then halves of
+# the sets that interact, and some pairs at random.
+function find_interactions!(rng, model, state, start)
+    start.impossible == 0 || return
+    values = copy(start.values)
+    sites = filter(start.reached) do site
+        others = filter(!isequal(values[site]), collect(Any, start.options[site]))
+        isempty(others) || (values[site] = rand(rng, others))
+        return !isempty(others)
+    end
+    seen = Dict{Vector{Int},Float64}()
+    density(changed) = get!(seen, changed) do
+        new = copy(start.values)
+        new[changed] = values[changed]
+        run = try_values(model, state, new)
+        return run === nothing ? NaN : run.impossible > 0 ? -Inf : run.logp
+    end
+    function interact(a, b)
+        one, other, both = density(a), density(b), density(sort(vcat(a, b)))
+        any(isnan, (one, other, both)) && return false
+        isfinite(one) && isfinite(other) || return isfinite(both)
+        isfinite(both) || return true
+        scale = 1 + abs(start.logp) + abs(one) + abs(other) + abs(both)
+        return abs(both - one - other + start.logp) > 1.0e-10 * scale
+    end
+    function search(a, b)
+        allequal(state.labels[site] for site in Iterators.flatten((a, b))) && return
+        interact(a, b) || return
+        if length(a) == length(b) == 1
+            push!(state.links, (only(a), only(b)))
+            return merge_links!(state)
+        end
+        for left in halves(a), right in halves(b)
+            search(left, right)
+        end
+    end
+    function search_within(a)
+        length(a) > 1 || return
+        left, right = halves(a)
+        search(left, right)
+        search_within(left)
+        search_within(right)
+    end
+    count = length(sites)
+    if count * (count - 1) ÷ 2 <= MAX_PAIRS
+        for i in 1:count, j in 1:(i - 1)
+            search([sites[j]], [sites[i]])
+        end
+    else
+        search_within(sort(sites))
+        for _ in 1:MAX_PAIRS
+            a, b = rand(rng, sites), rand(rng, sites)
+            a == b || search([a], [b])
+        end
+    end
+    return
+end
+halves(a) = length(a) == 1 ? (a,) : (a[1:(end ÷ 2)], a[(end ÷ 2 + 1):end])
+
+# A draw of every parameter from its prior, or `nothing` where the model fails.
+function prior_values(rng, model, state)
     DP = Turing.DynamicPPL
     accs = DP.OnlyAccsVarInfo(DP.RawValueAccumulator(false))
-    raw = DP.get_raw_values(last(DP.init!!(rng, model, accs, initial_params, DP.UnlinkAll())))
-    sites = Dict{VarName,UnitRange{Int}}()
-    values = Any[]
-    for (vn, value) in pairs(raw)
-        sites[vn] = (length(values) + 1):(length(values) + length(value))
-        append!(values, value)
+    raw = try
+        DP.get_raw_values(last(DP.init!!(rng, model, accs, DP.InitFromPrior(), DP.UnlinkAll())))
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
     end
-    # A parameter always depends on its own prior, whose range another one can move.
-    owners = Dict{Any,Int}((vn, i) => site for (vn, own) in sites for (i, site) in enumerate(own))
-    state = ExactDrawState(
-        sites, values, raw, collect(eachindex(values)), owners, Tuple{Int,Int}[], Set{VarName}(), 0,
-    )
-    probe_links!(rng, model, state)
-    return nothing, state
+    values = copy(state.values)
+    for (vn, value) in pairs(raw)
+        sites = get(state.sites, vn, nothing)
+        (sites === nothing || length(sites) != length(value)) && throw(ChangingParameter(vn))
+        values[sites] .= value isa AbstractArray ? vec(value) : Ref(value)
+    end
+    return values
 end
 
-function Turing.AbstractMCMC.step(
-    rng::Random.AbstractRNG, model::Turing.DynamicPPL.Model, sampler::ExactDraw, state::ExactDrawState;
-    kwargs...,
-)
+# Propose new values for every parameter from their prior, and accept them with the
+# Metropolis-Hastings probability.
+function propose_all(rng, model, state, current)
+    values = prior_values(rng, model, state)
+    values === nothing && return current
+    proposed = try_values(model, state, values)
+    proposed === nothing && return current
+    check_same_parameters(state, current, proposed)
+    (proposed.impossible > 0 || current.impossible > 0) && return current
+    rest(run) = run.logp - sum(
+        term for (name, term) in zip(run.names, run.terms) if name !== nothing && haskey(state.sites, first(name));
+        init = 0.0,
+    )
+    return -randexp(rng) < rest(proposed) - rest(current) ? proposed : current
+end
+
+function exact_step(rng, model, sampler, state)
     DP = Turing.DynamicPPL
     merge_links!(state)
     current = evaluate!(Evaluation(state.sites, state.values), model)
+    # Ever rarer, so that the groups settle.
+    state.sweeps += 1
+    ispow2(state.sweeps) && find_interactions!(rng, model, state, current)
     for label in unique(state.labels)
         group = findall(==(label), state.labels)
         current = draw_group(rng, model, state, group, current, sampler.limit)
     end
+    allequal(state.labels) || (current = propose_all(rng, model, state, current))
     state.impossible = current.impossible > 0 ? state.impossible + 1 : 0
     state.impossible > 100 && error(
         "no values of $(group_name(state, eachindex(state.values))) are possible given the other parameters; " *
@@ -355,7 +474,73 @@ function Turing.AbstractMCMC.step(
     final = Evaluation(state.sites, state.values)
     accs = DP.OnlyAccsVarInfo(DP.RawValueAccumulator(false))
     state.raw = DP.get_raw_values(last(DP.init!!(rng, model, accs, final, DP.UnlinkAll())))
-    return nothing, state
+    return state
+end
+
+function exact_state(rng, model, sampler, raw)
+    sites = Dict{VarName,UnitRange{Int}}()
+    values = Any[]
+    for (vn, value) in pairs(raw)
+        owns(sampler, vn) || throw(ChangingParameter(vn))
+        sites[vn] = (length(values) + 1):(length(values) + length(value))
+        append!(values, value)
+    end
+    # A parameter always depends on its own prior, whose range another one can move.
+    owners = Dict{Any,Int}((vn, i) => site for (vn, own) in sites for (i, site) in enumerate(own))
+    state = ExactDrawState(
+        sites, values, raw, collect(eachindex(values)), owners, Tuple{Int,Int}[], Set{VarName}(), 0, 0,
+    )
+    start = evaluate!(Evaluation(sites, values), model)
+    combinations = prod(options -> Float64(length(something(options, 1:0))), start.options; init = 1.0)
+    0 < combinations <= ONE_GROUP_LIMIT && fill!(state.labels, 1)
+    probe_links!(rng, model, state)
+    return state
+end
+
+# `MH` takes over when a value turns up at which one of the block's own parameters comes or
+# goes. It proposes them all from their prior, so it can add and remove them.
+struct PlainMHState
+    state::Any
+end
+function plain_mh(rng, model, initial_params; kwargs...)
+    return PlainMHState(last(Turing.AbstractMCMC.step(rng, model, Turing.MH(); initial_params, kwargs...)))
+end
+
+function Turing.AbstractMCMC.step(
+    rng::Random.AbstractRNG, model::Turing.DynamicPPL.Model, sampler::ExactDraw; initial_params, kwargs...,
+)
+    DP = Turing.DynamicPPL
+    accs = DP.OnlyAccsVarInfo(DP.RawValueAccumulator(false))
+    raw = try
+        DP.get_raw_values(last(DP.init!!(rng, model, accs, initial_params, DP.UnlinkAll())))
+    catch err
+        added = added_parameter(err)
+        added === nothing ? rethrow() : throw(ChangingParameter(added))
+    end
+    try
+        return nothing, exact_state(rng, model, sampler, raw)
+    catch err
+        err isa ChangingParameter && owns(sampler, err.vn) || rethrow()
+        return nothing, plain_mh(rng, model, DP.InitFromParams(raw); kwargs...)
+    end
+end
+
+function Turing.AbstractMCMC.step(
+    rng::Random.AbstractRNG, model::Turing.DynamicPPL.Model, sampler::ExactDraw, state::ExactDrawState;
+    kwargs...,
+)
+    try
+        return nothing, exact_step(rng, model, sampler, state)
+    catch err
+        err isa ChangingParameter && owns(sampler, err.vn) || rethrow()
+        return nothing, plain_mh(rng, model, Turing.DynamicPPL.InitFromParams(state.raw); kwargs...)
+    end
+end
+
+function Turing.AbstractMCMC.step(
+    rng::Random.AbstractRNG, model::Turing.DynamicPPL.Model, ::ExactDraw, state::PlainMHState; kwargs...,
+)
+    return nothing, PlainMHState(last(Turing.AbstractMCMC.step(rng, model, Turing.MH(), state.state; kwargs...)))
 end
 
 function update_others!(state::ExactDrawState, values)
@@ -371,6 +556,9 @@ const HAS_GIBBS_INTERFACE = isdefined(INFERENCE, :gibbs_update_state!!)
     INFERENCE.gibbs_update_state!!(
         ::ExactDraw, state::ExactDrawState, ::Turing.DynamicPPL.Model, values::Turing.DynamicPPL.VarNamedTuple,
     ) = update_others!(state, values)
+    INFERENCE.gibbs_update_state!!(
+        ::ExactDraw, state::PlainMHState, model::Turing.DynamicPPL.Model, values::Turing.DynamicPPL.VarNamedTuple,
+    ) = PlainMHState(INFERENCE.gibbs_update_state!!(Turing.MH(), state.state, model, values))
 end
 @static if isdefined(INFERENCE, :supports_gibbs)
     INFERENCE.supports_gibbs(::ExactDraw) = true
@@ -379,24 +567,40 @@ elseif isdefined(INFERENCE, :isgibbscomponent)
 end
 @static if isdefined(INFERENCE, :gibbs_get_parameter_values)
     INFERENCE.gibbs_get_parameter_values(state::ExactDrawState) = state.raw
+    INFERENCE.gibbs_get_parameter_values(state::PlainMHState) = INFERENCE.gibbs_get_parameter_values(state.state)
 elseif isdefined(INFERENCE, :gibbs_get_raw_values)
     INFERENCE.gibbs_get_raw_values(state::ExactDrawState) = state.raw
+    INFERENCE.gibbs_get_raw_values(state::PlainMHState) = INFERENCE.gibbs_get_raw_values(state.state)
 end
 @static if isdefined(INFERENCE, :keeps_linked_layout)
     INFERENCE.keeps_linked_layout(::ExactDraw) = false
 end
+@static if isdefined(INFERENCE, :allow_varying_dimension)
+    INFERENCE.allow_varying_dimension(::ExactDraw) = true
+end
 @static if isdefined(INFERENCE, :ReshapedBlock)
     INFERENCE.gibbs_update_state!!(
         ::ExactDraw, ::ExactDrawState, ::Turing.DynamicPPL.Model, ::Turing.DynamicPPL.VarNamedTuple, ::INFERENCE.ReshapedBlock,
-    ) = error("another Gibbs block changes how many discrete parameters there are; put them in one block with PG")
+    ) = error("another Gibbs block changes how many discrete parameters there are; put them in one block")
+    INFERENCE.gibbs_update_state!!(
+        ::ExactDraw, state::PlainMHState, model::Turing.DynamicPPL.Model, values::Turing.DynamicPPL.VarNamedTuple,
+        block::INFERENCE.ReshapedBlock,
+    ) = PlainMHState(INFERENCE.gibbs_update_state!!(Turing.MH(), state.state, model, values, block))
 end
 
-# Gives every finite discrete parameter a value that its prior may make rare.
-struct AnyValue <: Turing.DynamicPPL.AbstractInitStrategy end
-function Turing.DynamicPPL.init(rng::Random.AbstractRNG, ::VarName, dist::Distribution, ::AnyValue)
+# Gives every finite discrete parameter a value that its prior may make rare, and one of
+# them a chosen value.
+struct AnyValue <: Turing.DynamicPPL.AbstractInitStrategy
+    name::Any
+    part::Int
+    value::Any
+end
+AnyValue() = AnyValue(nothing, 0, nothing)
+function Turing.DynamicPPL.init(rng::Random.AbstractRNG, vn::VarName, dist::Distribution, any::AnyValue)
     value = rand(rng, dist)
     if has_finite_values(dist)
         drawn = [rand(rng, finite_values(part)) for part in independent_parts(dist)]
+        vn == any.name && any.part <= length(drawn) && (drawn[any.part] = any.value)
         value = value isa AbstractArray ? convert(typeof(value), reshape(drawn, size(value))) : only(drawn)
     end
     return Turing.DynamicPPL.TransformedValue(value, Turing.DynamicPPL.NoTransform())
@@ -416,31 +620,69 @@ function parameter_distributions(model, seed, strategy)
     end
 end
 
-# Draw the `MH` blocks that hold only finite discrete parameters exactly, and together,
-# because parameters in two blocks may have to change at once. `MH` keeps a block with any
-# other parameter, or one whose parameters come and go, which it can handle.
-function draw_discrete_exactly(sampler::Turing.Gibbs, model)
-    HAS_GIBBS_INTERFACE || return sampler
-    blocks = findall(spl -> spl isa Turing.MH, collect(Any, sampler.samplers))
-    (isempty(blocks) || Turing.DynamicPPL.requires_threadsafe(model)) && return sampler
-    draws = filter(!isnothing, [
-        parameter_distributions(model, seed, strategy)
-        for seed in 1:EXACT_PROBES for strategy in (Turing.DynamicPPL.InitFromPrior(), AnyValue())
-    ])
-    isempty(draws) && return sampler
-    exact = filter(blocks) do block
-        found = map(draws) do dists
-            [vn => dist for (vn, dist) in dists if any(own -> Turing.DynamicPPL.subsumes(own, vn), sampler.varnames[block])]
-        end
-        all(dists -> !isempty(dists) && all(has_finite_values ∘ last, dists), found) &&
-            allequal(Dict(vn => size(dist) for (vn, dist) in dists) for dists in found)
+# Whether a block holds the same finite discrete parameters at random values, and at every
+# value of each one of them.
+function always_finite(names, model)
+    DP = Turing.DynamicPPL
+    function block(seed, strategy)
+        dists = parameter_distributions(model, seed, strategy)
+        dists === nothing && return nothing
+        return [vn => dist for (vn, dist) in dists if any(own -> DP.subsumes(own, vn), names)]
     end
-    isempty(exact) && return sampler
+    shape(dists) = Dict(vn => size(dist) for (vn, dist) in dists)
+    first_seen = nothing
+    function same(dists)
+        dists === nothing && return true
+        !isempty(dists) && all(has_finite_values ∘ last, dists) || return false
+        first_seen === nothing && (first_seen = dists)
+        return shape(dists) == shape(first_seen)
+    end
+    for seed in 1:5, strategy in (DP.InitFromPrior(), AnyValue())
+        same(block(seed, strategy)) || return false
+    end
+    first_seen === nothing && return false
+    for (vn, dist) in first_seen, (i, part) in enumerate(independent_parts(dist)), value in finite_values(part)
+        same(block(1, AnyValue(vn, i, value))) || return false
+    end
+    return true
+end
+
+# Draw the `MH` blocks that hold only finite discrete parameters by their exact
+# conditionals, and as one block, because parameters in two may have to change at once.
+# `MH` keeps a block with any other parameter, or one whose parameters come and go.
+function draw_discrete_exactly(sampler::Turing.Gibbs, model)
+    HAS_GIBBS_INTERFACE && !Turing.DynamicPPL.requires_threadsafe(model) || return sampler
     varnames, samplers = collect(Any, sampler.varnames), collect(Any, sampler.samplers)
-    varnames[first(exact)] = reduce(vcat, varnames[exact])
-    samplers[first(exact)] = ExactDraw(EXACT_DRAW_LIMIT)
+    exact = findall(i -> samplers[i] isa Turing.MH && always_finite(varnames[i], model), eachindex(samplers))
+    isempty(exact) && return sampler
+    names = collect(VarName, reduce(vcat, varnames[exact]))
+    varnames[first(exact)] = names
+    samplers[first(exact)] = ExactDraw(names, EXACT_DRAW_LIMIT)
     deleteat!(varnames, exact[2:end])
     deleteat!(samplers, exact[2:end])
     return Turing.Gibbs(Tuple(varnames), Tuple(samplers))
 end
 draw_discrete_exactly(sampler, _model) = sampler
+
+# A parameter that each chain left at a value of its own: the chains cannot all be right,
+# and R-hat does not exist for constant chains.
+function stuck_discrete_warning(sampler::Turing.Gibbs, chn)
+    stuck = String[]
+    for spl in sampler.samplers
+        spl isa ExactDraw || continue
+        for vn in filter(vn -> owns(spl, vn), collect(FlexiChains.parameters(chn)))
+            draws = chn[FlexiChains.Parameter(vn)]
+            (size(draws, 1) < 100 || any(ismissing, draws)) && continue
+            for i in eachindex(first(draws))
+                columns = [getindex.(draws[:, chain], i) for chain in axes(draws, 2)]
+                all(allequal, columns) && !allequal(map(first, columns)) || continue
+                push!(stuck, first(draws) isa AbstractArray ? "$vn[$i]" : string(vn))
+            end
+        end
+    end
+    isempty(stuck) && return nothing
+    more = length(stuck) > 3 ? " and $(length(stuck) - 3) more" : ""
+    return "$(join(first(stuck, 3), ", "))$more never changed within a chain but differed between chains, " *
+        "so these results are wrong even where R-hat looks fine. Use PG with many particles for their Gibbs block."
+end
+stuck_discrete_warning(_sampler, _chn) = nothing

@@ -269,7 +269,7 @@ function build_and_sample(
     ensemble = parallel == "threads" ? MCMCThreads() :
         parallel == "distributed" ? MCMCDistributed() : MCMCSerial()
     progress_enabled = !(parallel == "threads" && callback !== nothing)
-    return Logging.with_logger(JSONProgressLogger(warnings)) do
+    chn = Logging.with_logger(JSONProgressLogger(warnings)) do
         if chain_selection !== nothing
             seeds = rand(rng, UInt, chain_selection["count"])
             Random.seed!(rng, seeds[chain_selection["index"] + 1])
@@ -306,6 +306,9 @@ function build_and_sample(
             )
         end
     end
+    stuck = stuck_discrete_warning(sampler, chn)
+    stuck === nothing || push!(warnings, stuck)
+    return chn
 end
 
 # Distributed chains need the model's definitions on every process: workers load
