@@ -9,9 +9,9 @@ const ProgressLogging = Turing.AbstractMCMC.ProgressLogging
 const PROGRESS_IO = Ref{IO}(stderr)
 const PROGRESS_IO_LOCK = ReentrantLock()
 
-# Draw batches sent for each chain. The result carries them, so the caller can tell when
-# one did not arrive.
-const SENT_BATCHES = Dict{Int,Int}()
+# The `seq` of every draw batch sent, by chain. The result carries them, so the caller can
+# tell when one did not arrive.
+const SENT_BATCHES = Dict{Int,Vector{Int}}()
 
 # Set in the task of each chain that `handle_chains` runs. Such a chain samples on its
 # own, so its progress would otherwise say "chain 1 of 1".
@@ -26,8 +26,7 @@ function emit_wire(payload)
         print(PROGRESS_IO[], line * "\n")
         flush(PROGRESS_IO[])
         if payload["mcmcjs"] == "draws"
-            chain = payload["chain"]
-            SENT_BATCHES[chain] = get(SENT_BATCHES, chain, 0) + 1
+            push!(get!(Vector{Int}, SENT_BATCHES, payload["chain"]), payload["seq"])
         end
     end
 end

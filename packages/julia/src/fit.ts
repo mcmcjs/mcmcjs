@@ -213,25 +213,25 @@ function requireCheckpointScope(io: Pick<FitIo, "checkpointScopeSha256">): void 
 
 /** Counts the draw batches that reach `onDraws`, to compare with what the driver sent. */
 function countBatches(onDraws: FitIo["onDraws"]) {
-  const received = new Map<number, number>();
+  const received = new Map<number, Set<number>>();
   return {
     onDraws:
       onDraws &&
       ((batch: DrawBatch) => {
-        received.set(batch.chain, (received.get(batch.chain) ?? 0) + 1);
+        received.set(batch.chain, (received.get(batch.chain) ?? new Set()).add(batch.seq));
         return onDraws(batch);
       }),
     /** Turns an "ok" into an error when a batch of one of these chains is missing. */
     check(result: FitResult, provenance?: Record<string, unknown>, only?: number): FitResult {
       if (!onDraws || result.status !== "ok") return result;
-      const sent = Object.entries((provenance?.draw_batches ?? {}) as Record<string, number>);
-      for (const [name, count] of sent) {
+      const sent = Object.entries((provenance?.draw_batches ?? {}) as Record<string, number[]>);
+      for (const [name, seqs] of sent) {
         const chain = Number(name);
-        const missing = count - (received.get(chain) ?? 0);
+        const missing = seqs.filter((seq) => !received.get(chain)?.has(seq)).length;
         if (missing === 0 || (only !== undefined && chain !== only)) continue;
         const { runtimeRequested, runtimeActual, elapsedMs } = result;
         const error =
-          `chain ${chain}: ${missing} of ${count} streamed draw batches did not arrive. ` +
+          `chain ${chain}: ${missing} of ${seqs.length} streamed draw batches did not arrive. ` +
           `The samples file is complete: ${result.samplesFile}`;
         return {
           status: "error",

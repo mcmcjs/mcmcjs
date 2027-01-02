@@ -196,9 +196,11 @@ describe("runFit", () => {
 
   it("fails when a streamed draw batch did not arrive", async () => {
     const outPath = out();
-    const sent = { ...JSON.parse(PROVENANCE), draw_batches: { 0: 2 } };
+    const sent = { ...JSON.parse(PROVENANCE), draw_batches: { 0: [1, 2] } };
     const spawn: FitRunner = async (_command, _args, opts) => {
-      await opts?.onDraws?.({ chain: 0, seq: 1, iteration: 2, draws: { mu: [0.2] } });
+      // The second is a copy that the model printed.
+      for (let i = 0; i < 2; i++)
+        await opts?.onDraws?.({ chain: 0, seq: 1, iteration: 2, draws: { mu: [0.2] } });
       writeFileSync(outPath, SAMPLES);
       return { stdout: JSON.stringify(sent), stderr: "", code: 0 };
     };

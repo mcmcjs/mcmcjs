@@ -288,7 +288,7 @@ function handle_request(request; loaded = nothing, before_sampling = Returns(not
         end
         mv(tmp, out; force = true)
 
-        sent = lock(() -> copy(SENT_BATCHES), PROGRESS_IO_LOCK)
+        sent = lock(() -> deepcopy(SENT_BATCHES), PROGRESS_IO_LOCK)
         details = Dict("warnings" => warnings, "draw_batches" => sent)
         return Dict("ok" => true, "provenance" => merge(provenance(), details))
     catch err
