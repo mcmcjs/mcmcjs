@@ -114,6 +114,20 @@ function marginalize_if_discrete(base)
     return marginalized
 end
 
+# A gradient or slice step takes a discrete parameter off its support, where the density
+# is zero, so the parameter would keep its starting value in every draw.
+function check_continuous_target(model, sampler)
+    model.evaluation_mode isa JuliaBUGS.UseAutoMarginalization && return model
+    types = bugs_node_types(model)
+    discrete = filter(vn -> types[vn] !== :continuous, JuliaBUGS.model_parameters(model))
+    isempty(discrete) && return model
+    names = join(unique(JuliaBUGS.AbstractPPL.getsym.(discrete)), ", ")
+    return error(
+        "$(get(sampler, "algorithm", "NUTS")) cannot move discrete parameters ($names); " *
+        "use the MH sampler, or Gibbs with an MH block for them",
+    )
+end
+
 # An environment-based sampler starts from the model's evaluation environment and
 # accepts on `logp_proposed - logp_current`, which is NaN when both are -Inf: from
 # an impossible starting point the chain can never move. Say so, with the fix,
@@ -145,6 +159,7 @@ function prepare_bugs_model(model, sampler, mode_name)
         return check_bugs_start(base, sampler)
     end
     base = mode_name === nothing ? marginalize_if_discrete(base) : set_bugs_mode(base, mode_name)
+    check_continuous_target(base, sampler)
     # A derivative-free sampler wants the plain model: preparing a gradient it
     # never calls costs a compile, which for Mooncake runs into minutes.
     get(sampler, "algorithm", "NUTS") == "Slice" && return initialize_bugs_model(base, sampler)

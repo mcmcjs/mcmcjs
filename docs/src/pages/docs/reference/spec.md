@@ -134,6 +134,7 @@ particles = 20
 It suits awkward geometry, and it is the closest thing to what classic BUGS reaches for on a continuous node with no conjugate update.
 `slice_width` is the initial window the sampler steps out from; too small costs extra evaluations per draw, too large costs wasted shrinking.
 It also works as a `Gibbs` block component, which is how to give the continuous parameters a gradient-free update while `MH` handles the discrete ones.
+On their own, `Slice`, `NUTS`, `HMC` and `HMCDA` need every discrete parameter summed out, so a model with an unbounded count (or any discrete parameter under `"graph"` or `"generated"` evaluation) is refused with a pointer to `MH`.
 
 ```toml
 [sampler]
