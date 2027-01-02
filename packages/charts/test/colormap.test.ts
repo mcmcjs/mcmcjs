@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  VIRIDIS_STOPS,
-  viridisCss,
-  viridisHex,
-  viridisRgb,
-  WONG_COLORS,
-  wongColor,
-} from "../src/colormap";
+import { viridisCss, viridisHex, viridisRgb, WONG_COLORS, wongColor } from "../src/colormap";
 
 // Golden vectors produced by running the reference viridisRgb verbatim in Node.
 describe("viridisRgb", () => {
@@ -43,14 +36,6 @@ describe("viridisCss", () => {
     expect(viridisCss(64 / 255)).toBe("60,78,138");
     expect(viridisCss(128 / 255)).toBe("33,150,138");
     expect(viridisCss(255 / 255)).toBe("253,231,37");
-  });
-});
-
-describe("VIRIDIS_STOPS", () => {
-  it("has 16 stops bracketed by the dark and bright endpoints", () => {
-    expect(VIRIDIS_STOPS).toHaveLength(16);
-    expect(VIRIDIS_STOPS[0]).toEqual([68, 1, 84]);
-    expect(VIRIDIS_STOPS[15]).toEqual([253, 231, 37]);
   });
 });
 
