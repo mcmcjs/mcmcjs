@@ -6,12 +6,15 @@
 include(joinpath(@__DIR__, "load.jl"))
 using MCMCJSDriver: handle_chains, handle_request, JSON
 
-function print_chain(chain, result)
-    line = JSON.json(merge(result, Dict("mcmcjs" => "chain", "chain" => chain)))
-    # One write, so text that the model prints from another thread cannot split it.
-    print(stdout, line * "\n")
-    flush(stdout)
+# The model may have printed text without a newline, so a record starts its own line. It is
+# one write, so text from another thread cannot split it.
+function print_record(io, record)
+    print(io, "\n" * JSON.json(record) * "\n")
+    flush(io)
 end
+
+print_chain(chain, result) =
+    print_record(stdout, merge(result, Dict("mcmcjs" => "chain", "chain" => chain)))
 
 function main()
     request = JSON.parsefile(ARGS[1])
@@ -19,9 +22,9 @@ function main()
     result = chains ? handle_chains(print_chain, request) : handle_request(request)
     chains && result["ok"] && return
     if result["ok"]
-        println(JSON.json(result["provenance"]))
+        print_record(stdout, result["provenance"])
     else
-        println(stderr, JSON.json(Dict("error" => result["error"], "stage" => result["stage"])))
+        print_record(stderr, Dict("error" => result["error"], "stage" => result["stage"]))
         exit(1)
     end
 end

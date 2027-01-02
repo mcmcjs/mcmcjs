@@ -383,7 +383,7 @@ describe("runChains", () => {
     ]);
   });
 
-  it("rejects a chain with no way to start, or listed twice", async () => {
+  it("rejects a chain with no way to start, listed twice, or sharing a file", async () => {
     const spawn: FitRunner = async () => {
       throw new Error("driver should not be started");
     };
@@ -394,5 +394,7 @@ describe("runChains", () => {
     await expect(run([{ ...chain, resumeFrom: "/1.bin" }])).rejects.toThrow("resumeSha256");
     const restart = { ...chain, chainCount: 2 };
     await expect(run([restart, restart])).rejects.toThrow("each listed once");
+    const sameFile = { ...restart, chain: 0, outPath: "/out/../out/1.json" };
+    await expect(run([restart, sameFile])).rejects.toThrow("a different outPath for each chain");
   });
 });

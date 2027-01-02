@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   canonicalJson,
   parseSamples,
@@ -328,6 +328,9 @@ export async function runChains(
   requireCheckpointScope(io);
   if (chains.length === 0 || new Set(chains.map((run) => run.chain)).size !== chains.length) {
     throw new Error("runChains requires at least one chain, each listed once");
+  }
+  if (new Set(chains.map((run) => resolve(run.outPath))).size !== chains.length) {
+    throw new Error("runChains requires a different outPath for each chain");
   }
   for (const { chain, resumeFrom, resumeSha256, chainCount } of chains) {
     if (!Number.isInteger(chain) || chain < 0) throw new Error(`invalid chain index: ${chain}`);

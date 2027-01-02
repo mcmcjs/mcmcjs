@@ -164,6 +164,7 @@ async function expectChainsContinueTogether(configured: ResolvedSpec, name: stri
     { ...saved, outPath },
   );
   expect(fit.status, fit.error).toBe("ok");
+  expect(fit.runtimeActual).toBeDefined();
   const full = parseSamples(readFileSync(outPath, "utf8"));
 
   const from = (chain: number, iteration: number) => {
@@ -497,8 +498,12 @@ d("julia e2e reference (load model + JSON data, stream, reconstruct, cancel)", (
     ]);
   }, 900_000);
 
-  it("continues several Turing chains in one process, with unchanged draws", async () => {
-    await expectChainsContinueTogether(spec(12, 3), "together-turing");
+  it("continues several Turing chains in one process while the model prints, with unchanged draws", async () => {
+    const path = join(dir, "printing.jl");
+    // No newline, so the driver's own records have to start one.
+    writeFileSync(path, MODEL.replace("    mu ~", '    print(".")\n    mu ~'));
+    const configured = { ...spec(12, 3), modelPath: path };
+    await expectChainsContinueTogether(configured, "together-turing");
   }, 900_000);
 
   it("stops before sampling when one of several checkpoints is not its chain's", async () => {
